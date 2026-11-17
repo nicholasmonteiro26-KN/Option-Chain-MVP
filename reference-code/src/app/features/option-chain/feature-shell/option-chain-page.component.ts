@@ -313,6 +313,12 @@ export class OptionChainPageComponent {
     }
   });
 
+  /** MCX: the future the shown price belongs to, e.g. "DEC FUT" (from CRUDEOIL19DEC26); null for NFO / BFO. */
+  protected readonly spotLabel = computed(() => {
+    const m = /\d{2}([A-Z]{3})\d{2}$/.exec(this.store.selectedExpiry()?.underlyingTsym ?? '');
+    return m ? `${m[1]} FUT` : null;
+  });
+
   /** Strike options for a leg's expiry and type, from the selected underlying's cached chain of that expiry. */
   protected readonly pickerFor = computed(() => {
     const u = this.store.underlying();

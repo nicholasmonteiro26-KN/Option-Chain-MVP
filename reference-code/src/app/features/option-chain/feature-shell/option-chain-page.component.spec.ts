@@ -347,6 +347,59 @@ describe('OptionChainPageComponent', () => {
       expect(text(q(ctx, '[data-testid="status-banner"]'))).not.toContain('Could not load');
     });
 
+    describe('the chain follows the selected expiry\'s future', () => {
+      // Demo CRUDEOIL: options 16 Dec / 16 Jan / 16 Feb on futures MCX|900090 / 900091 / 900092.
+      const DEC = 'MCX|900090', JAN = 'MCX|900091', FEB = 'MCX|900092';
+      const futPx = (ctx: Ctx, key: string): number => +ctx.get(MockMarket).seed(key)!['lp']!;
+      const label = (ctx: Ctx): string => text(q(ctx, '[data-testid="spot-label"]'));
+      const pick = async (ctx: Ctx, iso: string): Promise<void> => {
+        (q(ctx, `[data-testid="expiry-${iso}"]`) as HTMLButtonElement).click();
+        await ctx.stable();
+        await ctx.advance(1000);
+      };
+
+      it('opens on the nearest expiry\'s future: header DEC FUT, spot = that future, its key subscribed', async () => {
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
+        expect(ctx.store.selectedExpiry()?.iso).toBe('2026-12-16');
+        expect(ctx.transport.subscribedKeys()).toContain(DEC);
+        expect(ctx.store.spot()).toBeCloseTo(futPx(ctx, DEC), 0);
+        expect(label(ctx)).toBe('DEC FUT');
+        expect(text(q(ctx, 'oc-underlying-bar .exch'))).toBe('MCX');
+      });
+
+      it('switching expiry switches the future: January\'s key replaces December\'s, spot and label follow', async () => {
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
+        await pick(ctx, '2027-01-16');
+        expect(ctx.store.selectedExpiry()?.iso).toBe('2027-01-16');
+        expect(ctx.transport.subscribedKeys()).toContain(JAN);
+        expect(ctx.transport.subscribedKeys()).not.toContain(DEC);
+        expect(ctx.store.spot()).toBeCloseTo(futPx(ctx, JAN), 0);
+        expect(label(ctx)).toBe('JAN FUT');
+        // The strikes are centred on January's future.
+        const strikes = ctx.store.meta()!.strikes.map((s) => s.strike);
+        expect(Math.min(...strikes)).toBeLessThan(futPx(ctx, JAN));
+        expect(Math.max(...strikes)).toBeGreaterThan(futPx(ctx, JAN));
+      });
+
+      it('picking two expiries at once ends on the last one\'s future and chain', async () => {
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
+        (q(ctx, '[data-testid="expiry-2027-01-16"]') as HTMLButtonElement).click();
+        (q(ctx, '[data-testid="expiry-2027-02-16"]') as HTMLButtonElement).click();
+        await ctx.stable();
+        await ctx.advance(2000);
+        expect(ctx.store.selectedExpiry()?.iso).toBe('2027-02-16');
+        expect(ctx.store.meta()?.expiry.iso).toBe('2027-02-16');
+        expect(ctx.store.spot()).toBeCloseTo(futPx(ctx, FEB), 0);
+        expect(label(ctx)).toBe('FEB FUT');
+        expect(ctx.transport.subscribedKeys()).not.toContain(JAN);
+      });
+
+      it('NIFTY shows no futures label', async () => {
+        const ctx = await setup({});
+        expect(q(ctx, '[data-testid="spot-label"]')).toBeNull();
+      });
+    });
+
     it('?underlying=MCX:CRUDEOIL opens CRUDEOIL', async () => {
       const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
       expect(ctx.store.underlying()).toMatchObject({ sym: 'CRUDEOIL', exch: 'MCX', foExch: 'MCX' });

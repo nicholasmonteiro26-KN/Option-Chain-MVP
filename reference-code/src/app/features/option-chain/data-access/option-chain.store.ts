@@ -74,6 +74,19 @@ export class OptionChainStore {
   /** Live price per quick-switch symbol, for the quick buttons. */
   readonly quickPrices: Signal<Readonly<Record<string, QuickQuote>>> = this._quickPrices.asReadonly();
 
+  private readonly _spotKey = signal<string | null>(null);
+  /**
+   * Feed key that drives `spot`: the underlying's (NSE|26000), or for an MCX commodity the future of the selected
+   * expiry (MCX|<token>). Set by the facade; null falls back to the underlying's key.
+   */
+  readonly spotKey: Signal<string | null> = this._spotKey.asReadonly();
+  /** Merged ticks per spot key seen (a re-subscribed future gets no fresh ack: its cached ticks restore spot). */
+  private readonly spotCache = new Map<string, TickPartial>();
+
+  setSpotKey(key: string | null): void {
+    this._spotKey.set(key);
+  }
+
   /** Keys whose ticks feed `legPrices` (strategy legs, which may be off the visible chain). */
   private legKeys: ReadonlySet<string> = new Set();
   private readonly _legPrices = signal<ReadonlyMap<string, number>>(new Map());
@@ -174,7 +187,7 @@ export class OptionChainStore {
   applyTicks(batch: ReadonlyMap<string, TickPartial>): void {
     const quotes = this._quotes();
     const u = this.underlying();
-    const spotKey = u ? underlyingKey(u) : null;
+    const spotKey = this._spotKey() ?? (u ? underlyingKey(u) : null);
     let quickChanged = false;
     const quickKeys = this.quickKeys();
     let dataChanged = false;
@@ -195,6 +208,7 @@ export class OptionChainStore {
         leg.update((q) => this.merge(q, partial));
       } else if (key === spotKey) {
         dataChanged = true;
+        this.spotCache.set(key, { ...this.spotCache.get(key), ...stripUndefined(partial), token: key });
         this.applySpot(partial);
       }
     }
@@ -209,7 +223,8 @@ export class OptionChainStore {
    */
   primeSpotFromCache(): void {
     const u = this.underlying();
-    const cached = u ? this.quickCache.get(underlyingKey(u)) : undefined;
+    const key = this._spotKey() ?? (u ? underlyingKey(u) : null);
+    const cached = key ? (this.quickCache.get(key) ?? this.spotCache.get(key)) : undefined;
     if (cached) this.applySpot(cached);
   }
 

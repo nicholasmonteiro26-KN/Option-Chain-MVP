@@ -47,6 +47,9 @@ const money = (v: number | null | undefined): string =>
       <div class="und-bar">
         <b>{{ selected().sym }}</b>
         <span class="exch">{{ selected().exch }}</span>
+        @if (spotLabel(); as fut) {
+          <span class="fut" data-testid="spot-label">{{ fut }}</span>
+        }
         @if (ltp() !== null) {
           <span class="px" data-testid="underlying-ltp">{{ fmt(ltp()) }}</span>
           @if (change(); as c) {
@@ -151,6 +154,7 @@ const money = (v: number | null | undefined): string =>
     .und-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }
     .px { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
     .chg { font-size: 12.5px; font-variant-numeric: tabular-nums; }
+    .fut { font-size: 12px; font-weight: 600; color: var(--ts-muted); letter-spacing: 0.02em; }
     .exch { font-size: 11px; font-weight: 600; color: var(--ts-muted); border: 1px solid var(--ts-line); border-radius: 4px; padding: 0 5px; }
     /* Day's range as a horizontal candle: the wick runs low to high, the body open to last price (green up, red down),
        a tick marks the open and a dot the last price. All values are in the tooltip and the accessible name. */
@@ -171,6 +175,8 @@ export class UnderlyingBarComponent {
   readonly quick = input.required<readonly Underlying[]>();
   readonly selected = input.required<Underlying>();
   readonly quickPrices = input<Record<string, QuickPrice>>({});
+  /** MCX: the future the price belongs to, e.g. "DEC FUT"; null for indices and stocks. */
+  readonly spotLabel = input<string | null>(null);
   readonly ohlc = input<Ohlc>({ open: null, high: null, low: null, prevClose: null });
   readonly lotSize = input<number | null>(null);
   /** Last price of the selected underlying; with ohlc().prevClose it gives the change shown after it (D19). */
