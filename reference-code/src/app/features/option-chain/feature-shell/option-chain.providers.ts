@@ -53,6 +53,12 @@ export const OPTION_CHAIN_MOCK_MODE = new InjectionToken<boolean>('OPTION_CHAIN_
 });
 
 // INTEGRATION: provide the signed-in user's id from TradeSmart's auth service (prefs are stored per user).
+/**
+ * MCX orders from Build your strategy. INTEGRATION: off until Kambala confirms how MCX order and margin quantity is
+ * sent (lots or units); then provide `true`. While off, MCX legs can be built, margined and saved to basket only.
+ */
+export const MCX_ORDERS_ENABLED = new InjectionToken<boolean>('MCX_ORDERS_ENABLED', { providedIn: 'root', factory: () => false });
+
 export const OPTION_CHAIN_USER_ID = new InjectionToken<string>('OPTION_CHAIN_USER_ID', {
   providedIn: 'root',
   factory: () => 'demo',

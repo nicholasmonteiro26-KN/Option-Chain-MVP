@@ -43,7 +43,7 @@ import { Ohlc, QuickPrice, UnderlyingBarComponent } from '../ui/underlying-bar/u
 import { LegSwap, StrategyPanelComponent } from '../ui/strategy-panel/strategy-panel.component';
 import { StrikeCount, ViewToolbarComponent } from '../ui/view-toolbar/view-toolbar.component';
 import { buildViewModel, ChainViewModel } from '../view/chain-view-model';
-import { OPTION_CHAIN_MOCK_MODE, OPTION_CHAIN_USER_ID, provideOptionChain } from './option-chain.providers';
+import { MCX_ORDERS_ENABLED, OPTION_CHAIN_MOCK_MODE, OPTION_CHAIN_USER_ID, provideOptionChain } from './option-chain.providers';
 
 /** The Custom view before the user edits it (mockup default). */
 const DEFAULT_CUSTOM: CustomView = { mode: 'mirrored', columns: ['oi', 'oiChg', 'iv', 'delta', 'ltp'] };
@@ -154,6 +154,8 @@ export class OptionChainPageComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly transport = inject(FEED_TRANSPORT);
   private readonly tracker = inject(OrderTracker);
+  /** MCX orders may be sent (INTEGRATION: off until Kambala confirms MCX quantity units). */
+  protected readonly mcxOrders = inject(MCX_ORDERS_ENABLED);
   /** Cancel open orders is in progress. */
   protected readonly cancelling = signal(false);
   protected readonly session = inject(MarketSessionService);
@@ -658,7 +660,7 @@ export class OptionChainPageComponent {
     try {
       const results = await executeStrategy(
         s, this.store.legPrices(), (o) => this.rest.placeOrder(o), (r) => this.strategy.setResults(r, key),
-        () => this.destroyed || this.leaving,
+        () => this.destroyed || this.leaving, this.mcxOrders,
       );
       // "Placed" only means Kambala accepted the order: follow each one until it is filled, rejected or cancelled.
       const placed = [...results].flatMap(([legId, r]) => (r.status === 'placed' && r.orderNo ? [{ legId, orderNo: r.orderNo }] : []));
@@ -721,7 +723,7 @@ export class OptionChainPageComponent {
   protected onPriceTypeAll(priceType: 'LMT' | 'MKT'): void {
     if (this.refusedWhilePlacing()) return;
     const kept = this.strategy.setPriceTypeAll(priceType);
-    if (kept > 0) this.showStatus(`${kept === 1 ? '1 BSE leg stays' : `${kept} BSE legs stay`} at a limit price: market orders are not available on BFO.`);
+    if (kept > 0) this.showStatus(`${kept === 1 ? '1 leg stays' : `${kept} legs stay`} at a limit price: market orders are not available on BFO or MCX.`);
   }
 
   protected onSaveToBasket(): void {

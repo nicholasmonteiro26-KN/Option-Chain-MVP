@@ -88,6 +88,7 @@
         [pickerFor]="pickerFor()"
         [marketOpen]="session.isOpen()"
         [placing]="placing()"
+        [mcxOrders]="mcxOrders"
         (edit)="strategy.update($event.id, $event.edit)"
         (remove)="strategy.remove($event)"
         (clearAll)="strategy.clear()"

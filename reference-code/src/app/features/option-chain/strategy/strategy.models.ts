@@ -55,9 +55,19 @@ export const DEFAULT_TICK = 0.05;
 /** Why a market leg on BFO is never sent (BFO market orders need mkt_protection, not agreed yet). */
 export const BFO_MKT = 'Market orders are not available on BFO. Use a limit price.';
 
-/** A market order on BFO: the panel blocks Execute all and `executeStrategy` never sends it. */
-export function isBfoMarket(leg: Pick<StrategyLeg, 'exch' | 'priceType'>): boolean {
-  return leg.exch === 'BFO' && leg.priceType === 'MKT';
+/** Why a market leg on MCX is never sent (MCX market orders need mkt_protection too). */
+export const MCX_MKT = 'Market orders are not available on MCX. Use a limit price.';
+/** Why Execute all is off for MCX legs until Kambala confirms how MCX order quantity is sent (lots or units). */
+export const MCX_ORDERS_OFF = 'MCX orders are not available yet';
+
+/** Why market orders can't be sent on this exchange, or null when they can. */
+export function marketBlockedReason(exch: string): string | null {
+  return exch === 'BFO' ? BFO_MKT : exch === 'MCX' ? MCX_MKT : null;
+}
+
+/** A market order where market orders are not available (BFO, MCX): Execute all is off and it is never sent. */
+export function isMarketBlocked(leg: Pick<StrategyLeg, 'exch' | 'priceType'>): boolean {
+  return leg.priceType === 'MKT' && marketBlockedReason(leg.exch) !== null;
 }
 
 /**

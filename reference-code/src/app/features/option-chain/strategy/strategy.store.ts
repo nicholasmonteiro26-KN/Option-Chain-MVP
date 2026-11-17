@@ -1,7 +1,7 @@
 import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import { OPTION_CHAIN_MOCK_MODE, OPTION_CHAIN_USER_ID } from '../feature-shell/option-chain.providers';
 import {
-  entryPrice, isBfoMarket, isRetryable, LegContract, LegEdit, LegResult, MAX_LEGS, OrderState, Product, roundToTick, Strategy, StrategyLeg,
+  entryPrice, isMarketBlocked, isRetryable, LegContract, LegEdit, LegResult, MAX_LEGS, OrderState, Product, roundToTick, Strategy, StrategyLeg,
 } from './strategy.models';
 
 /** Best bid / ask / last price of a contract by feed key (for default limit prices). */
@@ -157,8 +157,8 @@ export class StrategyStore {
   }
 
   /**
-   * One order type for every leg ("All legs: Limit / Market"). Market skips BSE (BFO) legs, which stay limit orders
-   * (BFO market orders are not available). Returns how many legs were left as limit for that reason.
+   * One order type for every leg ("All legs: Limit / Market"). Market skips BSE (BFO) and MCX legs, which stay limit
+   * orders (market orders are not available there). Returns how many legs were left as limit for that reason.
    */
   setPriceTypeAll(priceType: 'LMT' | 'MKT'): number {
     let kept = 0;
@@ -166,7 +166,7 @@ export class StrategyStore {
       ...s,
       legs: s.legs.map((l) => {
         if (l.priceType === priceType) return l;
-        if (isBfoMarket({ exch: l.exch, priceType })) { kept++; return l; }
+        if (isMarketBlocked({ exch: l.exch, priceType })) { kept++; return l; }
         return { ...withoutResult(l), priceType };
       }),
     }));

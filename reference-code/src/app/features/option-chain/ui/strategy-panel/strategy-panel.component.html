@@ -86,8 +86,8 @@
                   <span class="seg" role="group" [attr.aria-label]="'Order type, ' + name">
                     <button type="button" [attr.aria-pressed]="leg.priceType === 'LMT'" (click)="setType(leg, 'LMT')">Limit</button>
                     <!-- BSE (BFO) market orders are not available: Market is off there, with the reason on hover. -->
-                    <button type="button" [attr.aria-pressed]="leg.priceType === 'MKT'" [disabled]="leg.exch === 'BFO'"
-                      [attr.title]="leg.exch === 'BFO' ? bfoMktReason : null" (click)="setType(leg, 'MKT')">Market</button>
+                    <button type="button" [attr.aria-pressed]="leg.priceType === 'MKT'" [disabled]="marketBlockedReason(leg.exch) !== null"
+                      [attr.title]="marketBlockedReason(leg.exch)" (click)="setType(leg, 'MKT')">Market</button>
                   </span>
                 </td>
                 <td>
@@ -125,7 +125,7 @@
             <div class="v">Margin unavailable <button type="button" class="link" (click)="retryMargin.emit()">Retry</button></div>
           </div>
         } @else {
-          <div><div class="k mu">Margin needed</div><div class="v">{{ marginText() }}</div></div>
+          <div><div class="k mu">Margin needed</div><div class="v">{{ marginText() }}@if (mcxBlocked()) { <span class="tbc">to be confirmed</span> }</div></div>
           <div><div class="k mu">Hedge benefit</div><div class="v" [class.pos]="hedgePositive()">{{ hedgeText() }}</div></div>
         }
         <div><div class="k mu">Net premium</div><div class="v net" [class.pos]="net() > 0" [class.neg]="net() < 0">{{ netText() }}</div></div>
@@ -146,8 +146,10 @@
         <button type="button" class="btn push" [disabled]="included().length === 0" (click)="saveToBasket.emit()">Save to basket</button>
         @if (!marketOpen()) {
           <span class="mu">Market closed</span>
-        } @else if (bfoMarket()) {
-          <span class="mu">{{ bfoMktReason }}</span>
+        } @else if (mcxBlocked()) {
+          <span class="mu">{{ mcxOff }}</span>
+        } @else if (blockedMarket(); as reason) {
+          <span class="mu">{{ reason }}</span>
         } @else if (waitingForPrice()) {
           <span class="mu">Waiting for a price</span>
         }

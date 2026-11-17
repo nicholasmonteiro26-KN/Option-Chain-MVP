@@ -1,6 +1,6 @@
 import { KambalaError, OrderLeg } from '../data-access/kambala/kambala.types';
 import { toOrderLeg } from './strategy-margin.service';
-import { BFO_MKT, isBfoMarket, isSendable, LegResult, Strategy } from './strategy.models';
+import { BFO_MKT, isMarketBlocked, isSendable, LegResult, marketBlockedReason, Strategy } from './strategy.models';
 
 const UNKNOWN_FAILURE = 'Could not place the order. Check the order book before retrying.';
 export { BFO_MKT };
@@ -17,20 +17,27 @@ export async function executeStrategy(
   place: (o: OrderLeg) => Promise<string>,
   onProgress?: (r: ReadonlyMap<string, LegResult>) => void,
   cancelled: () => boolean = () => false,
+  /** MCX orders are allowed (off until Kambala confirms MCX quantity units): with any MCX leg, nothing is sent. */
+  mcxEnabled = false,
 ): Promise<Map<string, LegResult>> {
   // A leg already placed is never sent again (the store also takes it out of the strategy).
   const included = s.legs.filter(isSendable);
   const ordered = [...included.filter((l) => l.side === 'B'), ...included.filter((l) => l.side === 'S')];
   const results = new Map<string, LegResult>();
+  if (!mcxEnabled && ordered.some((l) => l.exch === 'MCX')) {
+    for (const leg of ordered) results.set(leg.id, { status: 'not-sent' });
+    onProgress?.(new Map(results));
+    return results;
+  }
   let halted = false;
 
   for (const leg of ordered) {
     if (halted || cancelled()) {
       results.set(leg.id, { status: 'not-sent' });
-    } else if (isBfoMarket(leg)) {
-      // BFO market orders need mkt_protection (not agreed yet): never sent as MKT.
+    } else if (isMarketBlocked(leg)) {
+      // BFO / MCX market orders need mkt_protection (not agreed yet): never sent as MKT.
       halted = true;
-      results.set(leg.id, { status: 'rejected', reason: BFO_MKT });
+      results.set(leg.id, { status: 'rejected', reason: marketBlockedReason(leg.exch)! });
     } else {
       try {
         const orderNo: unknown = await place(toOrderLeg(leg, s, live.get(leg.token) ?? null, false));

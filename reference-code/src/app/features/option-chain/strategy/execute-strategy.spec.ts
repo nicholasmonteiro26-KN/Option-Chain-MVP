@@ -132,3 +132,25 @@ function jasmineOrVitestFn(impl: (o: OrderLeg) => Promise<string>) {
     },
   };
 }
+
+describe('executeStrategy: MCX', () => {
+  const mcx = (id: string, side: 'B' | 'S', over: Partial<StrategyLeg> = {}) =>
+    leg(id, side, { exch: 'MCX', token: `MCX|${id}`, ...over });
+
+  it('places nothing while MCX orders are off: every leg is not-sent', async () => {
+    const sent: string[] = [];
+    const s = strat([leg('B1', 'B'), mcx('S1', 'S')]);
+    const res = await executeStrategy(s, live, async (o) => { sent.push(o.tsym); return 'n'; });
+    expect(sent).toEqual([]);
+    expect([...res.values()]).toEqual([{ status: 'not-sent' }, { status: 'not-sent' }]);
+  });
+
+  it('with MCX orders on, an MCX limit leg is sent; an MCX market leg is refused', async () => {
+    const sent: string[] = [];
+    const res = await executeStrategy(strat([mcx('B1', 'B')]), live, async (o) => { sent.push(o.tsym); return 'n'; },
+      undefined, undefined, true);
+    expect(sent).toEqual(['SYM-B1']);
+    const mkt = await executeStrategy(strat([mcx('B2', 'B', { priceType: 'MKT' })]), live, async () => 'n', undefined, undefined, true);
+    expect(mkt.get('B2')).toEqual({ status: 'rejected', reason: 'Market orders are not available on MCX. Use a limit price.' });
+  });
+});

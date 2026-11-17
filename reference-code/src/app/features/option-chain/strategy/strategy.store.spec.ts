@@ -329,3 +329,14 @@ describe('StrategyStore', () => {
     expect(s.current().legs[0]!.lots).toBe(1);
   });
 });
+
+describe('StrategyStore: MCX', () => {
+  beforeEach(() => sessionStorage.clear());
+  it('All legs: Market leaves MCX legs as limit orders and counts them', () => {
+    const s = make();
+    s.toggle(contract(23000));
+    s.toggle({ ...contract(5400), exch: 'MCX', token: 'MCX|1' });
+    expect(s.setPriceTypeAll('MKT')).toBe(1);
+    expect(s.current().legs.map((l) => l.priceType)).toEqual(['MKT', 'LMT']);
+  });
+});

@@ -233,6 +233,36 @@ describe('StrategyPanelComponent', () => {
     expect(row('leg-2').querySelector('input.px')).not.toBeNull();
   });
 
+  describe('MCX legs', () => {
+    const mcx = (l: StrategyLeg): StrategyLeg => ({ ...l, exch: 'MCX', token: l.token.replace('NFO', 'MCX') });
+
+    it('Market is off with the reason; Execute all is off with "MCX orders are not available yet"; margin "to be confirmed"', () => {
+      withLegs([mcx(LEGS[0]!), mcx(LEGS[2]!)]);
+      const mkt = byLabel<HTMLElement>(row('leg-1'), 'Order type, 22850 CE 10 Nov 2026').querySelectorAll('button')[1]!;
+      expect(mkt.disabled).toBe(true);
+      expect(mkt.getAttribute('title')).toBe('Market orders are not available on MCX. Use a limit price.');
+      expect(button('Execute all').disabled).toBe(true);
+      expect(text(el().querySelector('.act'))).toContain('MCX orders are not available yet');
+      expect(text(el().querySelector('.sum'))).toContain('to be confirmed');
+      expect(button('Save to basket').disabled).toBe(false);
+    });
+
+    it('with MCX orders turned on, Execute all is on and there are no notes', () => {
+      set('mcxOrders', true);
+      withLegs([mcx(LEGS[0]!), mcx(LEGS[2]!)]);
+      expect(button('Execute all').disabled).toBe(false);
+      expect(text(el().querySelector('.act'))).not.toContain('MCX orders');
+      expect(text(el().querySelector('.sum'))).not.toContain('to be confirmed');
+    });
+
+    it('any included MCX leg turns Execute all off, even next to NFO legs', () => {
+      withLegs([LEGS[0]!, mcx(LEGS[2]!)]);
+      expect(button('Execute all').disabled).toBe(true);
+      withLegs([LEGS[0]!, { ...mcx(LEGS[2]!), included: false }]);
+      expect(button('Execute all').disabled).toBe(false);
+    });
+  });
+
   it('"All legs: Limit / Market" in the header shows the common type (none when mixed) and emits priceTypeAll', () => {
     const all = spy(f.componentInstance.priceTypeAll);
     const group = el().querySelector('.head .seg')!;

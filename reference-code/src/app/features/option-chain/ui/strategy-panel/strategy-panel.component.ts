@@ -5,7 +5,7 @@ import {
 import type { Expiry } from '../../data-access/models';
 import type { MarginState } from '../../strategy/strategy-margin.service';
 import {
-  BFO_MKT, buysFirst, isBfoMarket, isOpenOrder, isRetryable, isSendable, legQty, netPremium, resultText, roundToTick,
+  buysFirst, isMarketBlocked, isOpenOrder, MCX_ORDERS_OFF, marketBlockedReason, isRetryable, isSendable, legQty, netPremium, resultText, roundToTick,
 } from '../../strategy/strategy.models';
 import type { LegEdit, LegResult, Product, Strategy, StrategyLeg } from '../../strategy/strategy.models';
 import { formatExpiryDate } from '../expiry-strip/expiry-strip.component';
@@ -91,6 +91,8 @@ export class StrategyPanelComponent {
   readonly placing = input(false);
   /** Cancel open orders is in progress. */
   readonly cancelling = input(false);
+  /** MCX orders may be sent (off until Kambala confirms how MCX order quantity is sent). */
+  readonly mcxOrders = input(false);
 
   readonly edit = output<{ id: string; edit: LegEdit }>();
   readonly remove = output<string>();
@@ -180,13 +182,19 @@ export class StrategyPanelComponent {
   protected readonly summary = computed(() => runSummary(this.withResult()));
   /** An included limit leg has no price yet (e.g. just moved to another expiry, before its first tick). */
   protected readonly waitingForPrice = computed(() => this.included().some((l) => l.priceType === 'LMT' && l.price <= 0));
-  /** A market leg on BFO can't be sent (BFO_MKT says why). */
-  protected readonly bfoMarket = computed(() => this.included().some(isBfoMarket));
-  protected readonly bfoMktReason = BFO_MKT;
+  /** Why an included market leg can't be sent (BFO / MCX), or null. */
+  protected readonly blockedMarket = computed(() => {
+    const leg = this.included().find(isMarketBlocked);
+    return leg ? marketBlockedReason(leg.exch) : null;
+  });
+  /** An included MCX leg while MCX orders are off: Execute all is off, the margin is to be confirmed. */
+  protected readonly mcxBlocked = computed(() => !this.mcxOrders() && this.included().some((l) => l.exch === 'MCX'));
+  protected readonly mcxOff = MCX_ORDERS_OFF;
+  protected readonly marketBlockedReason = marketBlockedReason;
   protected readonly resultText = resultText;
   /** Gates both Execute all and Place. */
   protected readonly cannotPlace = computed(
-    () => this.busy() || !this.marketOpen() || this.included().length === 0 || this.waitingForPrice() || this.bfoMarket(),
+    () => this.busy() || !this.marketOpen() || this.included().length === 0 || this.waitingForPrice() || this.blockedMarket() !== null || this.mcxBlocked(),
   );
 
   private readonly panel = viewChild.required<ElementRef<HTMLElement>>('panel');

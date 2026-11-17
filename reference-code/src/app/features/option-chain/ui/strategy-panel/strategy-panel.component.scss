@@ -65,4 +65,5 @@ ul { list-style: none; margin: 0; padding: 10px 14px; display: grid; gap: 6px; }
 .summary.ok { color: var(--ts-green); background: var(--ts-green-soft); }
 .summary.wait { color: var(--ts-fg); background: var(--ts-bg2); }
 .summary.warn, .summary.bad { color: var(--ts-red); background: var(--ts-red-soft); }
+.tbc { font-size: 11px; font-weight: 500; color: var(--ts-warn); }
 .order-note { margin: 0; padding: 6px 14px; font-size: 11.5px; border-top: 1px solid var(--ts-line); }
