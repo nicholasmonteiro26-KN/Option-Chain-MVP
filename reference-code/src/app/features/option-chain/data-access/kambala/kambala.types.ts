@@ -70,6 +70,8 @@ export interface ScripSearchResult {
   tsym: string;
   token: string;
   name: string;
+  /** Kambala's instrument type, e.g. INDEX, EQ, FUTCOM (commodity future), OPTFUT (option on a future). */
+  instname?: string;
 }
 
 export class KambalaError extends Error {

@@ -67,7 +67,7 @@ export class KambalaRestClient {
 
   async searchScrip(text: string): Promise<ScripSearchResult[]> {
     type SearchRes = {
-      values?: { exch: string; tsym: string; token: string; cname?: string; symname?: string }[];
+      values?: { exch: string; tsym: string; token: string; cname?: string; symname?: string; instname?: string }[];
     };
     let res: SearchRes;
     try {
@@ -84,6 +84,7 @@ export class KambalaRestClient {
       tsym: v.tsym,
       token: v.token,
       name: v.cname ?? v.symname ?? v.tsym,
+      ...(v.instname ? { instname: v.instname } : {}),
     }));
   }
 

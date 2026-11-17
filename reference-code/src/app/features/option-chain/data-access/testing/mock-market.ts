@@ -12,8 +12,9 @@ interface ExpiryDef { iso: string; lot?: number }
 interface UnderlyingDef {
   sym: string;
   name: string;
-  exch: 'NSE' | 'BSE';
-  foExch: 'NFO' | 'BFO';
+  exch: 'NSE' | 'BSE' | 'MCX';
+  foExch: 'NFO' | 'BFO' | 'MCX';
+  /** For an MCX commodity: the token of its nearest future (each expiry has its own future, see `futToken`). */
   token: string;
   spot: number;
   prevClose: number;
@@ -34,6 +35,14 @@ const WEEKLY_BSE: ExpiryDef[] = [
   { iso: '2026-12-31' }, { iso: '2027-01-28', lot: 25 },
 ];
 const MONTHLY: ExpiryDef[] = [{ iso: '2026-11-24' }, { iso: '2026-12-29' }, { iso: '2027-01-25' }];
+// MCX: monthly options on the 16th, each settling on the future that expires 3 days later (the 19th).
+const MCX_MONTHLY: ExpiryDef[] = [{ iso: '2026-12-16' }, { iso: '2027-01-16' }, { iso: '2027-02-16' }];
+/** Days from an MCX option expiry to its future's expiry. */
+const FUT_AFTER_DAYS = 3;
+/** Future tokens: FUT_BASE + ui*10 + k (k = the expiry index). Outside the option-token grid. */
+const FUT_BASE = 900_000;
+/** Each later future month trades this much higher (carry). */
+const FUT_CARRY = 0.005;
 
 const UNDERLYINGS: UnderlyingDef[] = [
   { sym: 'NIFTY', name: 'Nifty 50', exch: 'NSE', foExch: 'NFO', token: '26000', spot: 22873.4, prevClose: 22706.85, step: 50, lot: 65, oi: 1e6, expiries: WEEKLY_NSE },
@@ -45,7 +54,19 @@ const UNDERLYINGS: UnderlyingDef[] = [
   { sym: 'INFY', name: 'Infosys', exch: 'NSE', foExch: 'NFO', token: '1594', spot: 1531.8, prevClose: 1522.3, step: 20, lot: 400, oi: 6e5, expiries: MONTHLY },
   { sym: 'SBIN', name: 'State Bank of India', exch: 'NSE', foExch: 'NFO', token: '3045', spot: 815.4, prevClose: 811.25, step: 5, lot: 750, oi: 1.6e6, expiries: MONTHLY },
   { sym: 'AXISBANK', name: 'Axis Bank', exch: 'NSE', foExch: 'NFO', token: '5900', spot: 1221.4, prevClose: 1219.9, step: 10, lot: 625, oi: 7e5, expiries: MONTHLY },
+  // MCX commodities (ui 9-12): token = their nearest future's, FUT_BASE + ui*10.
+  { sym: 'CRUDEOIL', name: 'Crude Oil', exch: 'MCX', foExch: 'MCX', token: '900090', spot: 5410, prevClose: 5348, step: 50, lot: 100, oi: 2e4, expiries: MCX_MONTHLY },
+  { sym: 'NATURALGAS', name: 'Natural Gas', exch: 'MCX', foExch: 'MCX', token: '900100', spot: 342, prevClose: 338.6, step: 5, lot: 1250, oi: 2e5, expiries: MCX_MONTHLY },
+  { sym: 'GOLD', name: 'Gold', exch: 'MCX', foExch: 'MCX', token: '900110', spot: 76800, prevClose: 76420, step: 100, lot: 100, oi: 5e3, expiries: MCX_MONTHLY },
+  { sym: 'SILVER', name: 'Silver', exch: 'MCX', foExch: 'MCX', token: '900120', spot: 91200, prevClose: 90500, step: 250, lot: 30, oi: 3e3, expiries: MCX_MONTHLY },
 ];
+
+const futToken = (ui: number, k: number): string => String(FUT_BASE + ui * 10 + k);
+/** An MCX option expiry's future expiry date. */
+function futIso(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d! + FUT_AFTER_DAYS)).toISOString().slice(0, 10);
+}
 
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 /** Strikes each side of the opening ATM in the contract grid (a chain can serve up to 2·GRID+1 strikes). */
@@ -135,6 +156,11 @@ export function rollingExpiries(u: UnderlyingDef, nowMs: number): ExpiryDef[] {
   const today = new Date(nowMs + IST_MS);
   const y = today.getUTCFullYear(), m = today.getUTCMonth(), d = today.getUTCDate();
   const todayIso = isoOf(y, m, d);
+  if (u.exch === 'MCX') {
+    const out: ExpiryDef[] = [];
+    for (let k = 0; out.length < 3; k++) { const e = isoOf(y, m + k, 16); if (e >= todayIso) out.push({ iso: e }); }
+    return out;
+  }
   const weekday = u.exch === 'BSE' ? 4 : 2;
   const isIndex = u.expiries !== MONTHLY;
   const set = new Set<string>();
@@ -178,12 +204,15 @@ export class MockMarket {
 
   /** GetLinkedScrips: every option expiry with an anchor trading symbol. */
   linkedScrips(exch: string, token: string): LinkedScripsResponse {
-    const ui = UNDERLYINGS.findIndex((x) => x.exch === exch && x.token === token);
+    const fut = this.futureOf(`${exch}|${token}`);
+    const ui = fut ? fut.ui : UNDERLYINGS.findIndex((x) => x.exch === exch && x.token === token);
     const u = UNDERLYINGS[ui];
     if (!u) return { stat: 'Ok', opt_exp: [] };
+    const list = this.expiryLists[ui]!;
     return {
       stat: 'Ok',
-      opt_exp: this.expiryLists[ui]!.map((e) => ({ exd: exdOf(e.iso), exch: u.foExch, tsym: `${u.sym}${tsymDate(e.iso)}C${atm0(u)}` })),
+      opt_exp: list.map((e) => ({ exd: exdOf(e.iso), exch: u.foExch, tsym: `${u.sym}${tsymDate(e.iso)}C${atm0(u)}` })),
+      ...(u.exch === 'MCX' ? { fut: list.map((e, k) => futureRow(u, ui, k, futIso(e.iso))) } : {}),
     };
   }
 
@@ -216,15 +245,28 @@ export class MockMarket {
   search(text: string): ScripSearchResult[] {
     const t = text.trim().toUpperCase();
     if (!t) return [];
-    return UNDERLYINGS.filter((u) => u.sym.includes(t) || u.name.toUpperCase().includes(t)).map((u) => ({
-      exch: u.exch, tsym: isIndex(u) ? u.sym : `${u.sym}-EQ`, token: u.token, name: u.name,
-    }));
+    return UNDERLYINGS.flatMap((u, ui): ScripSearchResult[] => {
+      if (!u.sym.includes(t) && !u.name.toUpperCase().includes(t)) return [];
+      if (u.exch !== 'MCX') {
+        return [{ exch: u.exch, tsym: isIndex(u) ? u.sym : `${u.sym}-EQ`, token: u.token, name: u.name, instname: isIndex(u) ? 'INDEX' : 'EQ' }];
+      }
+      // A commodity: its futures, then one of its options (Kambala lists both).
+      const list = this.expiryLists[ui]!;
+      const futs = list.map((e, k) => {
+        const f = futureRow(u, ui, k, futIso(e.iso));
+        return { exch: 'MCX', tsym: f.tsym, token: f.token, name: u.name, instname: 'FUTCOM' };
+      });
+      const opt = list[0]
+        ? [{ exch: 'MCX', tsym: `${u.sym}${tsymDate(list[0].iso)}C${atm0(u)}`, token: tokenOf(ui, 0, GRID, 'CE'), name: u.name, instname: 'OPTFUT' }]
+        : [];
+      return [...futs, ...opt];
+    });
   }
 
   /** Touchline snapshot (wire strings) of a feed key's current state, or null for an unknown key. */
   seed(key: string): Record<string, string> | null {
     const spot = this.spotState(key);
-    if (spot) return { lp: fix2(spot.spot), c: fix2(this.underlyingOf(key)!.prevClose), o: fix2(spot.o), h: fix2(spot.h), l: fix2(spot.l), pp: '2', ti: fix2(TICK) };
+    if (spot) return { lp: fix2(spot.spot), c: fix2(this.prevCloseOf(key)), o: fix2(spot.o), h: fix2(spot.h), l: fix2(spot.l), pp: '2', ti: fix2(TICK) };
     const c = this.contractOf(key);
     if (!c) return null;
     const s = this.legState(key, c);
@@ -262,7 +304,7 @@ export class MockMarket {
       const key = legs[Math.min(legs.length - 1, Math.floor(random() * legs.length))]!;
       const c = this.contractOf(key)!;
       const s = this.legState(key, c);
-      s.lp = this.price(c, this.currentSpot(c.u), 0);
+      s.lp = this.price(c, this.underlyingPrice(c), 0);
       const [e, tk] = splitKey(key);
       const msg: Record<string, string> = { t: 'tf', e, tk, lp: fix2(s.lp), bp1: fix2(Math.max(0, s.lp - TICK)), sp1: fix2(s.lp + TICK) };
       if (s.lp > s.h) { s.h = s.lp; msg['h'] = fix2(s.h); }
@@ -289,13 +331,38 @@ export class MockMarket {
     s.spot = value;
   }
 
-  private currentSpot(u: UnderlyingDef): number {
-    return this.spotState(`${u.exch}|${u.token}`)!.spot;
+  /** The price an option is priced off: the underlying's spot, or for MCX its expiry's own future. */
+  private underlyingPrice(c: Contract): number {
+    const key = c.u.exch === 'MCX' ? `MCX|${futToken(c.ui, c.ei)}` : `${c.u.exch}|${c.u.token}`;
+    return this.spotState(key)!.spot;
+  }
+
+  /** Yesterday's close of what an option is priced off. */
+  private prevUnderlying(c: Contract): number {
+    return c.u.exch === 'MCX' ? c.u.prevClose * (1 + FUT_CARRY * c.ei) : c.u.prevClose;
+  }
+
+  /** An MCX future feed key: its commodity and month index. */
+  private futureOf(key: string): { u: UnderlyingDef; ui: number; k: number } | null {
+    const [e, tk] = splitKey(key);
+    if (e !== 'MCX' || !/^\d+$/.test(tk)) return null;
+    const n = Number(tk) - FUT_BASE;
+    const ui = Math.floor(n / 10);
+    const k = n % 10;
+    const u = UNDERLYINGS[ui];
+    return n >= 0 && u?.exch === 'MCX' && k < (this.expiryLists[ui]?.length ?? 0) ? { u, ui, k } : null;
+  }
+
+  private prevCloseOf(key: string): number {
+    const f = this.futureOf(key);
+    return f ? f.u.prevClose * (1 + FUT_CARRY * f.k) : this.underlyingOf(key)!.prevClose;
   }
 
   private underlyingOf(key: string): UnderlyingDef | undefined {
+    const f = this.futureOf(key);
+    if (f) return f.u;
     const [e, tk] = splitKey(key);
-    return UNDERLYINGS.find((u) => u.exch === e && u.token === tk);
+    return UNDERLYINGS.find((u) => u.exch === e && u.exch !== 'MCX' && u.token === tk);
   }
 
   private spotState(key: string): SpotState | null {
@@ -305,11 +372,13 @@ export class MockMarket {
     if (!s) {
       const r = prng(hash(key, this.seedValue));
       const between = (a: number, b: number) => a + (b - a) * r();
-      const o = u.prevClose * (1 + between(-0.002, 0.004));
+      const carry = 1 + FUT_CARRY * (this.futureOf(key)?.k ?? 0); // later MCX futures trade higher
+      const spot = Math.round(u.spot * carry * 100) / 100;
+      const o = u.prevClose * carry * (1 + between(-0.002, 0.004));
       s = {
-        spot: u.spot, anchor: u.spot, band: u.spot * SPOT_BAND, o,
-        h: Math.max(o, u.spot) * (1 + between(0.0005, 0.002)),
-        l: Math.min(o, u.spot) * (1 - between(0.0005, 0.002)),
+        spot, anchor: spot, band: spot * SPOT_BAND, o,
+        h: Math.max(o, spot) * (1 + between(0.0005, 0.002)),
+        l: Math.min(o, spot) * (1 - between(0.0005, 0.002)),
       };
       this.spots.set(key, s);
     }
@@ -340,9 +409,9 @@ export class MockMarket {
   /** Black-76 price on the smile at underlying `S`, `extraDays` before now (1 = yesterday's close). */
   private price(c: Contract, S: number, extraDays: number): number {
     const r = DEFAULT_CONFIG.riskFreeRate;
-    const expiry = expiryInstantMs(this.expiryLists[c.ui]![c.ei]!.iso);
+    const expiry = expiryInstantMs(this.expiryLists[c.ui]![c.ei]!.iso, c.u.foExch);
     const T = Math.max(1 / 365 / 24, (expiry - this.now()) / YEAR_MS) + extraDays / 365;
-    const F = S * Math.exp(r * T);
+    const F = c.u.exch === 'MCX' ? S : S * Math.exp(r * T); // a future is already the forward
     return roundTick(black76(c.type, F, c.strike, T, r, mockSmile(c.strike, F, T * 365)).price);
   }
 
@@ -361,8 +430,8 @@ export class MockMarket {
     const w = K % (u.step * 10) === 0 ? 1.7 : K % (u.step * 2) === 0 ? 1.2 : 0.85;
     const roundLots = (x: number) => Math.max(0, Math.round(x / lot) * lot);
     const oi = roundLots(scale * w * u.oi * (0.35 + peak * Math.exp(-(((K - centre) / wid) ** 2))) * between(0.8, 1.2));
-    const prevClose = this.price(c, u.prevClose, 1);
-    const lp = this.price(c, this.currentSpot(u), 0);
+    const prevClose = this.price(c, this.prevUnderlying(c), 1);
+    const lp = this.price(c, this.underlyingPrice(c), 0);
     const o = roundTick(prevClose * between(0.9, 1.1));
     s = {
       lp, c: prevClose, o,
@@ -374,6 +443,11 @@ export class MockMarket {
     this.legs.set(key, s);
     return s;
   }
+}
+
+/** One GetLinkedScrips `fut` row (also the source of the commodity's FUTCOM search rows). */
+function futureRow(u: UnderlyingDef, ui: number, k: number, iso: string) {
+  return { exch: 'MCX', tsym: `${u.sym}${tsymDate(iso)}`, token: futToken(ui, k), exd: exdOf(iso), pp: '2', ti: fix2(TICK), ls: String(u.lot), mult: '1' };
 }
 
 function isIndex(u: UnderlyingDef): boolean {
