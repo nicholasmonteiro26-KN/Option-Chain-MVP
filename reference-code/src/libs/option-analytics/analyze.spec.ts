@@ -183,6 +183,17 @@ describe('market closed (holiday / weekend)', () => {
   });
 });
 
+describe('MCX chain', () => {
+  it('an MCX chain expires at 23:30 IST: at 16:00 on expiry day it is still live; an NFO one is expired', () => {
+    const input = sampleChain({ nowMs: Date.parse('2026-11-03T16:00:00+05:30') });
+    const nfo = analyzeChain(input);
+    expect(nfo.T).toBe(0);
+    const mcx = analyzeChain({ ...input, foExch: 'MCX' });
+    expect(mcx.T).toBeGreaterThan(0);
+    expect(Object.values(mcx.legs).some((l) => l.ivStatus === 'EXPIRED')).toBe(false);
+  });
+});
+
 describe('expired chain', () => {
   it('expired chain yields EXPIRED status, no NaN', () => {
     const input = sampleChain({ nowMs: Date.parse('2026-11-03T15:29:30+05:30') });

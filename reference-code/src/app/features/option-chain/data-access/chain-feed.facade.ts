@@ -174,7 +174,7 @@ export class ChainFeedFacade {
   pruneExpired(nowMs: number): void {
     const s = this.store;
     const list = s.expiries();
-    const live = list.filter((e) => !isExpired(nowMs, expiryInstantMs(e.iso), this.config.minTimeToExpirySec));
+    const live = list.filter((e) => !isExpired(nowMs, expiryInstantMs(e.iso, e.foExch), this.config.minTimeToExpirySec));
     if (live.length === list.length) return;
     s.expiries.set(live);
     const sel = s.selectedExpiry();

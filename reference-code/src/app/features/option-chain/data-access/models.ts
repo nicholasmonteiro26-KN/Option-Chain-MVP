@@ -1,7 +1,7 @@
 export interface Underlying {
   sym: string;
-  exch: 'NSE' | 'BSE';
-  foExch: 'NFO' | 'BFO';
+  exch: 'NSE' | 'BSE' | 'MCX';
+  foExch: 'NFO' | 'BFO' | 'MCX';
   token: string;
   name: string;
   isIndex: boolean;
@@ -17,6 +17,10 @@ export interface Expiry {
   /** A trading symbol of this expiry, used as the GetOptionChain anchor. */
   sampleTsym: string;
   foExch: string;
+  /** MCX only: feed key ("MCX|<token>") of the future this expiry's options settle on; it drives the spot. */
+  underlyingKey?: string;
+  /** MCX only: that future's trading symbol, e.g. "CRUDEOIL19DEC26". */
+  underlyingTsym?: string;
 }
 
 export interface ContractRef {
@@ -53,6 +57,11 @@ export const QUICK_UNDERLYINGS: readonly Underlying[] = [
   // index token comes from GetIndexList('BSE'), '1' is only the placeholder fallback.
   { sym: 'SENSEX', exch: 'BSE', foExch: 'BFO', token: '1', name: 'BSE Sensex', isIndex: true },
 ];
+
+/** A commodity (MCX): its options trade on futures, so each expiry is priced off its own future. */
+export function isCommodity(u: Pick<Underlying, 'foExch'>): boolean {
+  return u.foExch === 'MCX';
+}
 
 /** Feed key of the underlying's spot, "EXCH|token". */
 export function underlyingKey(u: Underlying): string {

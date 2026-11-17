@@ -31,7 +31,7 @@ export class InstrumentsService {
     for (const row of res.opt_exp ?? []) {
       const iso = parseExd(row.exd);
       if (!iso || byIso.has(iso)) continue;
-      if (isExpired(nowMs, expiryInstantMs(iso), DEFAULT_CONFIG.minTimeToExpirySec)) continue;
+      if (isExpired(nowMs, expiryInstantMs(iso, row.exch), DEFAULT_CONFIG.minTimeToExpirySec)) continue;
       byIso.set(iso, { iso, exd: row.exd, sampleTsym: row.tsym, foExch: row.exch });
     }
     return [...byIso.values()].sort((a, b) => (a.iso < b.iso ? -1 : a.iso > b.iso ? 1 : 0));

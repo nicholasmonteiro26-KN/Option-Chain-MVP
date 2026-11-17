@@ -12,6 +12,8 @@ export interface ChainInput {
   prevForward: number | null; prevIv: Record<string, number>; config: OptionChainConfig;
   /** The market is closed: IV and the forward may use last traded prices with no trade today (holidays, weekends). */
   marketClosed?: boolean;
+  /** The options exchange (MCX options expire at 23:30 IST, others at 15:30). */
+  foExch?: string;
 }
 export interface LegAnalytics {
   token: string; iv: number | null; ivStatus: IvStatus; ivSource: 'MID' | 'LTP' | null; lowConfidence: boolean;
@@ -55,7 +57,7 @@ export function analyzeChain(input: ChainInput): ChainAnalytics {
   const r = config.riskFreeRate;
   const sorted = [...input.strikes].sort((a, b) => a.strike - b.strike);
 
-  const expiryMs = expiryInstantMs(input.expiryIso);
+  const expiryMs = expiryInstantMs(input.expiryIso, input.foExch);
   const expired = isExpired(input.nowMs, expiryMs, config.minTimeToExpirySec);
   const T = expired ? 0 : yearsToExpiry(input.nowMs, expiryMs);
   const { forward: F, source: forwardSource } = expired
