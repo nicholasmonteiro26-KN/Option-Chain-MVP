@@ -60,7 +60,11 @@ export function analyzeChain(input: ChainInput): ChainAnalytics {
   const expiryMs = expiryInstantMs(input.expiryIso, input.foExch);
   const expired = isExpired(input.nowMs, expiryMs, config.minTimeToExpirySec);
   const T = expired ? 0 : yearsToExpiry(input.nowMs, expiryMs);
-  const { forward: F, source: forwardSource } = expired
+  // MCX options are on futures: the expiry's own future is the forward (spec: parity is checked against it).
+  const mcxFuture = input.foExch === 'MCX' && input.futuresPrice !== null && input.futuresPrice > 0 ? input.futuresPrice : null;
+  const { forward: F, source: forwardSource } = mcxFuture !== null
+    ? { forward: mcxFuture, source: 'FUTURES' as const }
+    : expired
     ? { forward: spot, source: 'SPOT_CARRY' as const }
     : estimateForward({
       spot, futuresPrice: input.futuresPrice, strikes: sorted, T, r,

@@ -13,6 +13,7 @@ import { CHAIN_FEED_CLOCK, CHAIN_FEED_SCHEDULER } from '../data-access/chain-fee
 import { MockFeedTransport } from '../data-access/feed/mock-feed.transport';
 import { TickBuffer } from '../data-access/feed/tick-buffer';
 import { FEED_TRANSPORT, FeedTransport } from '../data-access/feed/transport';
+import { ChainFeedFacade } from '../data-access/chain-feed.facade';
 import { KambalaError, SessionExpiredError } from '../data-access/kambala/kambala.types';
 import { isFoSessionOpen, MARKET_SESSION_RULE } from '../data-access/market-session.service';
 import { OptionChainStore } from '../data-access/option-chain.store';
@@ -345,6 +346,55 @@ describe('OptionChainPageComponent', () => {
       expect(ctx.store.underlying()?.sym).toBe('CRUDEOILM');
       expect(text(q(ctx, '[data-testid="status-banner"]'))).toBe('No options listed for CRUDEOILM');
       expect(text(q(ctx, '[data-testid="status-banner"]'))).not.toContain('Could not load');
+      expect(ctx.el.querySelectorAll('tr.skel')).toHaveLength(0); // not "still loading"
+    });
+
+    it('re-selecting a stock waits for its fresh price instead of showing an old cached one', async () => {
+      let holdRel = false;
+      const ctx = await setup({}, {
+        wrapTransport: (t) => {
+          const out = new Subject<object>();
+          t.messages.subscribe((m) => {
+            const r = m as { e?: string; tk?: string };
+            if (!(holdRel && r.e === 'NSE' && r.tk === '2885')) out.next(m);
+          });
+          return {
+            connect: () => t.connect(), close: () => t.close(), send: (m) => t.send(m),
+            subscribe: (k) => t.subscribe(k), unsubscribe: (k) => t.unsubscribe(k),
+            messages: out.asObservable(), status: t.status, limitReached: t.limitReached,
+          };
+        },
+      });
+      const facade = ctx.get(ChainFeedFacade);
+      const rel = { sym: 'RELIANCE', exch: 'NSE' as const, foExch: 'NFO' as const, token: '2885', name: 'Reliance Industries', isIndex: false };
+      await facade.select(rel);
+      await ctx.stable();
+      expect(ctx.store.spot()).not.toBeNull();
+      await facade.select(QUICK_UNDERLYINGS[0]!);
+      await ctx.stable();
+      holdRel = true; // the next ack is slow
+      void facade.select(rel);
+      await ctx.stable();
+      expect(ctx.store.spot()).toBeNull(); // no stale cached price stands in for it
+    });
+
+
+
+    it('a commodity is identified by its nearest future, whatever order search returns its futures in', async () => {
+      const ctx = await setup({});
+      vi.spyOn(ctx.get(KambalaRestClient), 'searchScrip').mockImplementation(async (_t: string, exch?: string) => (exch === 'MCX'
+        ? [
+          { exch: 'MCX', tsym: 'CRUDEOIL19JAN27', token: '502', name: 'Crude Oil', instname: 'FUTCOM' },
+          { exch: 'MCX', tsym: 'CRUDEOIL19DEC26', token: '501', name: 'Crude Oil', instname: 'FUTCOM' },
+        ]
+        : []));
+      const input = q(ctx, '[data-testid="underlying-search"]') as HTMLInputElement;
+      input.value = 'CRU';
+      input.dispatchEvent(new Event('input'));
+      await new Promise((r) => setTimeout(r, 300));
+      await ctx.stable();
+      const bar = ctx.fixture.debugElement.query(By.directive(UnderlyingBarComponent)).componentInstance as UnderlyingBarComponent;
+      expect(bar.searchResults().map((u) => u.token)).toEqual(['501']);
     });
 
     describe('the chain follows the selected expiry\'s future', () => {
@@ -392,6 +442,65 @@ describe('OptionChainPageComponent', () => {
         expect(ctx.store.spot()).toBeCloseTo(futPx(ctx, FEB), 0);
         expect(label(ctx)).toBe('FEB FUT');
         expect(ctx.transport.subscribedKeys()).not.toContain(JAN);
+      });
+
+      /** A transport that holds every message for `key` (its ack and ticks) until `release()`, like a slow network. */
+      const holdKey = (key: string) => {
+        const ctl = { release: () => { /* set below */ } };
+        const wrap = (t: MockFeedTransport): FeedTransport => {
+          const out = new Subject<object>();
+          const held: object[] = [];
+          let holding = true;
+          t.messages.subscribe((m) => {
+            const r = m as { e?: string; tk?: string };
+            if (holding && `${r.e}|${r.tk}` === key) held.push(m);
+            else out.next(m);
+          });
+          ctl.release = () => { holding = false; for (const m of held.splice(0)) out.next(m); };
+          return {
+            connect: () => t.connect(), close: () => t.close(), send: (m) => t.send(m),
+            subscribe: (k) => t.subscribe(k), unsubscribe: (k) => t.unsubscribe(k),
+            messages: out.asObservable(), status: t.status, limitReached: t.limitReached,
+          };
+        };
+        return { ctl, wrap };
+      };
+
+      it('clicking the same MCX expiry twice before its future\'s first price still loads it (no error banner)', async () => {
+        const { ctl, wrap } = holdKey(JAN);
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' }, { wrapTransport: wrap });
+        const jan = q(ctx, '[data-testid="expiry-2027-01-16"]') as HTMLButtonElement;
+        jan.click();
+        await ctx.stable();
+        jan.click();
+        await ctx.stable();
+        ctl.release();
+        await ctx.stable();
+        await ctx.advance(1000);
+        expect(q(ctx, '[data-testid="status-banner"]')).toBeNull();
+        expect(ctx.store.selectedExpiry()?.iso).toBe('2027-01-16');
+        expect(label(ctx)).toBe('JAN FUT');
+        expect(ctx.store.spot()).toBeCloseTo(futPx(ctx, JAN), 0);
+      });
+
+      it('if the new future never prices, the spot goes back to the shown expiry\'s future (header, spot and chain agree)', async () => {
+        const { wrap } = holdKey(JAN);
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' }, { wrapTransport: wrap });
+        (q(ctx, '[data-testid="expiry-2027-01-16"]') as HTMLButtonElement).click();
+        await ctx.stable();
+        await ctx.advance(6000); // past the 5 s wait for a first price
+        expect(ctx.store.selectedExpiry()?.iso).toBe('2026-12-16');
+        expect(label(ctx)).toBe('DEC FUT');
+        expect(ctx.transport.subscribedKeys()).toContain(DEC);
+        expect(ctx.transport.subscribedKeys()).not.toContain(JAN);
+        expect(ctx.store.spot()).toBeCloseTo(futPx(ctx, DEC), 0);
+      });
+
+      it('the analysis uses the expiry\'s future as the forward (FUTURES), not parity or spot carry', async () => {
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
+        await ctx.advance(1000);
+        expect(ctx.store.analytics()?.forwardSource).toBe('FUTURES');
+        expect(ctx.store.analytics()?.forward).toBeCloseTo(ctx.store.spot()!, 6);
       });
 
       it('NIFTY shows no futures label', async () => {

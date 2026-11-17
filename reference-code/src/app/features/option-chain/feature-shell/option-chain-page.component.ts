@@ -105,6 +105,35 @@ export const FO_EXCH_RANK = (foExch: string): number => ({ NFO: 0, BFO: 1, MCX: 
 /** An MCX future's trading symbol without its date: "CRUDEOIL19DEC26" -> "CRUDEOIL". */
 const MCX_FUT = /^([A-Z0-9&_-]+?)\d{2}[A-Z]{3}\d{2}$/;
 
+/** Sortable 'YYMMDD' of an MCX future's tsym ("CRUDEOIL19DEC26" -> "261219"), '' if it has none. */
+function mcxFutDate(tsym: string): string {
+  const m = /(\d{2})([A-Z]{3})(\d{2})$/.exec(tsym);
+  const mm = m ? ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'].indexOf(m[2]!) : -1;
+  return m && mm >= 0 ? `${m[3]}${String(mm + 1).padStart(2, '0')}${m[1]}` : '';
+}
+
+/**
+ * Search rows as underlyings: one per index or stock, one per commodity (its nearest future, so the commodity's
+ * identity, and the strategy kept under it, does not depend on the order Kambala lists its futures in).
+ */
+export function toUnderlyings(rows: readonly ScripSearchResult[], quick: readonly Underlying[]): Underlying[] {
+  const out: Underlying[] = [];
+  const mcx = new Map<string, { u: Underlying; date: string; at: number }>();
+  for (const r of rows) {
+    const u = searchRowToUnderlying(r, quick);
+    if (!u) continue;
+    if (u.exch === 'MCX') {
+      const date = mcxFutDate(r.tsym);
+      const prev = mcx.get(u.sym);
+      if (!prev) { mcx.set(u.sym, { u, date, at: out.length }); out.push(u); }
+      else if (date && (!prev.date || date < prev.date)) { out[prev.at] = u; mcx.set(u.sym, { u, date, at: prev.at }); }
+    } else if (!out.some((x) => x.exch === u.exch && x.token === u.token)) {
+      out.push(u);
+    }
+  }
+  return out;
+}
+
 export function searchRowToUnderlying(
   r: ScripSearchResult, quickList: readonly Underlying[] = QUICK_UNDERLYINGS,
 ): Underlying | null {
@@ -233,7 +262,8 @@ export class OptionChainPageComponent {
   });
 
   protected readonly tableLoading = computed(
-    () => this.store.loadState() === 'loading' || (this.vm() === null && this.store.loadState() !== 'error'),
+    () => this.store.loadState() === 'loading'
+      || (this.vm() === null && this.store.loadState() !== 'error' && this.store.loadState() !== 'no-options'),
   );
 
   /** The table needs a view model even before the first chain arrives: same columns, no rows. */
@@ -484,7 +514,7 @@ export class OptionChainPageComponent {
     if (quick) return quick.unavailable ? nifty : quick;
     try {
       const rows = await this.rest.searchScrip(sym, exch === 'MCX' ? 'MCX' : undefined);
-      return rows.map((r) => searchRowToUnderlying(r, this.quick())).find((x) => x?.exch === exch && x.sym === sym) ?? nifty;
+      return toUnderlyings(rows, this.quick()).find((x) => x.exch === exch && x.sym === sym) ?? nifty;
     } catch (err) {
       if (err instanceof SessionExpiredError) {
         this.facade.markSessionExpired();
@@ -534,16 +564,7 @@ export class OptionChainPageComponent {
       }
     }
     if (seq !== this.searchSeq || this.destroyed) return;
-    const seen = new Set<string>();
-    const results: Underlying[] = [];
-    for (const r of rows) {
-      const u = searchRowToUnderlying(r, this.quick());
-      // One result per commodity (each of its futures is a search row), one per index or stock.
-      const id = u?.exch === 'MCX' ? `MCX|${u.sym}` : u ? `${u.exch}|${u.token}` : '';
-      if (!u || seen.has(id)) continue;
-      seen.add(id);
-      results.push(u);
-    }
+    const results = toUnderlyings(rows, this.quick());
     // NSE (NFO options) before BSE (BFO): NFO has the volume and liquidity. Otherwise Kambala's order is kept.
     results.sort((a, b) => FO_EXCH_RANK(a.foExch) - FO_EXCH_RANK(b.foExch));
     this.searchResults.set(results);

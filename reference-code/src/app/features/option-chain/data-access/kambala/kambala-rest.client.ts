@@ -54,8 +54,16 @@ export class KambalaRestClient {
     return res.values ?? [];
   }
 
-  getLinkedScrips(exch: string, token: string): Promise<LinkedScripsResponse> {
-    return this.call<LinkedScripsResponse>('GetLinkedScrips', { exch, token });
+  /** GetLinkedScrips. Kambala's "No Data" (e.g. a commodity without options) is an empty result, not an error. */
+  async getLinkedScrips(exch: string, token: string): Promise<LinkedScripsResponse> {
+    try {
+      return await this.call<LinkedScripsResponse>('GetLinkedScrips', { exch, token });
+    } catch (e) {
+      if (e instanceof KambalaError && !(e instanceof SessionExpiredError) && e.message.startsWith('No Data')) {
+        return { stat: 'Ok', opt_exp: [] };
+      }
+      throw e;
+    }
   }
 
   async getOptionChain(exch: string, tsym: string, strprc: number, cnt: number): Promise<OptionChainRow[]> {

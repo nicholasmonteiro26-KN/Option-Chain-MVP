@@ -191,13 +191,17 @@ export class ChainFeedFacade {
     const id = ++this.requestId;
     const u = s.underlying();
     const e = s.expiries().find((x) => x.iso === iso);
-    if (u && e?.underlyingKey && e.underlyingKey !== this.subscribedUnderlying) {
-      // MCX: this expiry settles on another future. Move the spot to it and wait for its first price.
+    // MCX: the future the shown chain is priced off, to go back to if the new one can't be loaded.
+    const shownFuture = s.selectedExpiry()?.underlyingKey ?? null;
+    if (u && e?.underlyingKey && (e.underlyingKey !== this.subscribedUnderlying || s.spot() === null)) {
+      // MCX: this expiry settles on its own future. Move the spot to it and wait for its first price (also when a
+      // previous pick of it is still waiting: the spot is not known yet).
       s.loadState.set('loading');
       this.switchSpot(e.underlyingKey);
       const ok = await this.waitForSpot();
       if (id !== this.requestId) return; // a newer pick superseded this one
       if (!ok) {
+        if (shownFuture) this.switchSpot(shownFuture); // header, spot line and analytics stay on the shown chain
         s.loadState.set('error');
         return;
       }
@@ -213,7 +217,10 @@ export class ChainFeedFacade {
     try {
       meta = await this.withRetry(() => this.instruments.loadChain(u, e, spot, this.config.chainCnt));
     } catch (err) {
-      if (id === this.requestId) this.fail(err);
+      if (id === this.requestId) {
+        if (shownFuture && shownFuture !== this.subscribedUnderlying) this.switchSpot(shownFuture);
+        this.fail(err);
+      }
       return;
     }
     if (id !== this.requestId) return; // a newer load superseded this one

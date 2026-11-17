@@ -80,8 +80,6 @@ export class OptionChainStore {
    * expiry (MCX|<token>). Set by the facade; null falls back to the underlying's key.
    */
   readonly spotKey: Signal<string | null> = this._spotKey.asReadonly();
-  /** Merged ticks per spot key seen (a re-subscribed future gets no fresh ack: its cached ticks restore spot). */
-  private readonly spotCache = new Map<string, TickPartial>();
 
   setSpotKey(key: string | null): void {
     this._spotKey.set(key);
@@ -208,7 +206,6 @@ export class OptionChainStore {
         leg.update((q) => this.merge(q, partial));
       } else if (key === spotKey) {
         dataChanged = true;
-        this.spotCache.set(key, { ...this.spotCache.get(key), ...stripUndefined(partial), token: key });
         this.applySpot(partial);
       }
     }
@@ -224,7 +221,7 @@ export class OptionChainStore {
   primeSpotFromCache(): void {
     const u = this.underlying();
     const key = this._spotKey() ?? (u ? underlyingKey(u) : null);
-    const cached = key ? (this.quickCache.get(key) ?? this.spotCache.get(key)) : undefined;
+    const cached = key ? this.quickCache.get(key) : undefined;
     if (cached) this.applySpot(cached);
   }
 

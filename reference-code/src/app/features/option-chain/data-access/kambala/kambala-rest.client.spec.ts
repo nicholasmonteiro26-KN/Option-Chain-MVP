@@ -185,6 +185,20 @@ describe('KambalaRestClient', () => {
     await expect(p3).rejects.toBeInstanceOf(SessionExpiredError);
   });
 
+  it('getLinkedScrips: Not_Ok "No Data" (e.g. a commodity without options) is an empty result; other errors still throw', async () => {
+    const p = client.getLinkedScrips('MCX', '777');
+    http.expectOne(`${BASE}/GetLinkedScrips`).flush({ stat: 'Not_Ok', emsg: 'No Data :' });
+    expect(await p).toEqual({ stat: 'Ok', opt_exp: [] });
+
+    const p2 = client.getLinkedScrips('MCX', '777');
+    http.expectOne(`${BASE}/GetLinkedScrips`).flush({ stat: 'Not_Ok', emsg: 'Invalid Input : x' });
+    await expect(p2).rejects.toBeInstanceOf(KambalaError);
+
+    const p3 = client.getLinkedScrips('MCX', '777');
+    http.expectOne(`${BASE}/GetLinkedScrips`).flush({ stat: 'Not_Ok', emsg: 'Session Expired : Invalid Session Key' });
+    await expect(p3).rejects.toBeInstanceOf(SessionExpiredError);
+  });
+
   const leg = (tsym: string, qty: number, prc: number, trantype: 'B' | 'S'): OrderLeg =>
     ({ exch: 'NFO', tsym, qty, prc, prctyp: 'LMT', trantype, prd: 'I' });
 

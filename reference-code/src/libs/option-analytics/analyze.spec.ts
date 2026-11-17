@@ -183,6 +183,17 @@ describe('market closed (holiday / weekend)', () => {
   });
 });
 
+describe('MCX chain: the future is the forward', () => {
+  it('with foExch MCX and a futures price, the forward is that price (FUTURES), even when parity is available', () => {
+    const input = sampleChain();
+    const fut = SAMPLE_SPOT * 1.004;
+    const res = analyzeChain({ ...input, foExch: 'MCX', futuresPrice: fut });
+    expect(res.forwardSource).toBe('FUTURES');
+    expect(res.forward).toBe(fut);
+    expect(analyzeChain({ ...input, futuresPrice: fut }).forwardSource).toBe('PARITY_MID'); // NFO unchanged
+  });
+});
+
 describe('MCX chain', () => {
   it('an MCX chain expires at 23:30 IST: at 16:00 on expiry day it is still live; an NFO one is expired', () => {
     const input = sampleChain({ nowMs: Date.parse('2026-11-03T16:00:00+05:30') });
