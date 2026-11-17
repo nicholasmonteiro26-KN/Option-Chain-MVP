@@ -79,5 +79,9 @@ this file before changing anything; read `docs/developer-guide.md` for recipes a
 - Build your strategy: Limit is the default order type; legs are listed buys first; orders are sent buys first and
   stop at the first rejection; failed legs are handled with **Cancel open orders** / **Retry failed legs**.
 - Spot marker: a thin dashed line with a green price label between strikes (Dhan style), with hysteresis; no ATM box.
-- Pending ideas, not built: MCX (commodity) options in search; Volume Chg % (Kambala's feed has no previous-day
-  volume); Strategy Builder (sub-project 2).
+- MCX (commodity) options: found through search only (no quick buttons), listed after NSE and BSE as
+  "Commodity · MCX". Each expiry is priced off the future it settles on (`Expiry.underlyingKey`; the header shows
+  e.g. "DEC FUT"). MCX options expire at 23:30 IST. **MCX orders are off** (`MCX_ORDERS_ENABLED`, default false)
+  until Kambala confirms whether MCX quantity is sent in lots or units; MCX market orders are never sent.
+- Pending ideas, not built: Volume Chg % (Kambala's feed has no previous-day volume); Strategy Builder
+  (sub-project 2); "(In Lacs)" scaling for MCX OI (check against live MCX numbers).

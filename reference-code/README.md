@@ -64,7 +64,7 @@ URL parameters:
 
 | Parameter | Meaning | Example |
 |---|---|---|
-| `underlying` | `EXCH:SYMBOL`. Anything else falls back to NIFTY. | `NSE:NIFTY`, `BSE:SENSEX` |
+| `underlying` | `EXCH:SYMBOL`. Anything else falls back to NIFTY. | `NSE:NIFTY`, `BSE:SENSEX`, `MCX:CRUDEOIL` |
 | `expiry` | Expiry date as `YYYY-MM-DD`. The page writes it back to the URL when you change expiry. | `2026-11-10` |
 | `feed=mock` | Use the simulated market (dev build or `perf` configuration only). | `feed=mock` |
 | `mockStrikes` | Strikes per chain in the mock market (default 35). | `mockStrikes=100` |
@@ -181,7 +181,14 @@ Integration points (re-run `grep -rn "INTEGRATION:" src` for current line number
 | S4 | Product toggle (`Strategy.product`) | **Check the account's `prarr` (UserDetails, enabled products) allows `I` for NFO / BFO** before offering Intraday; hide or disable it otherwise. The pop-up offers `I` and `M` without checking. |
 | S5 | MKT button (`ui/strategy-panel`) | **BFO market orders need `mkt_protection`** (Kambala: MKT on BSE/BFO requires a protection percent). Until a value is agreed, the MKT button is hidden for BFO legs (SENSEX), so BFO legs are always limit orders; the panel also blocks Execute all and `executeStrategy` never sends a BFO MKT leg (`BFO_MKT` in `strategy/strategy.models.ts`). |
 | S7 | `kambala-rest.client.ts`, `orderStatus` / `cancelOrder` | **Confirm the `SingleOrdHist` and `CancelOrder` paths on TradeSmart's v2 base**, and that TradeSmart's socket delivers `t: "om"` order updates (polling covers it if not). |
+| M1 | `feature-shell/option-chain.providers.ts`, `MCX_ORDERS_ENABLED` | **Confirm with Kambala whether MCX order and margin quantity is sent in lots or units**, then provide `true`. Until then MCX legs can be built, margined ("to be confirmed") and saved to basket, but Execute all is off ("MCX orders are not available yet") and `executeStrategy` sends nothing for a strategy with an MCX leg. |
+| M2 | `kambala-rest.client.ts`, `searchScrip(text, 'MCX')` | **Confirm `SearchScrip` with `exch: 'MCX'` and its `instname`** (`FUTCOM` futures, `OPTFUT` options). Commodities come from FUTCOM rows; a commodity with no options shows "No options listed for <SYM>". |
+| M3 | MCX market orders | **MCX market orders need `mkt_protection`** (as BFO): until a value is agreed the Market button is off on MCX legs and they are never sent as market orders. |
 | S6 | `executeStrategy` | **Freeze-quantity rejections are not split.** A leg above the exchange's freeze quantity is rejected by Kambala and shown as rejected (later legs are not sent); there is no automatic order slicing. |
+
+## MCX options
+
+Commodities (Crude Oil, Natural Gas, Gold, Silver…) are found through search, after NSE and BSE results, labelled `Commodity · MCX`; `?underlying=MCX:CRUDEOIL` opens one directly. MCX options trade on futures, so each expiry is priced off the future it settles on (the first future expiring on or after the option expiry): the header shows e.g. `DEC FUT` with that future's price, and the price, ATM line, IV and Greeks change when the expiry does. MCX options expire at 23:30 IST; the feed dot follows MCX hours (09:00–23:30, 23:55 in US daylight saving time). Build your strategy works for MCX legs except sending orders (M1) and market orders (M3). Demo mode has CRUDEOIL, NATURALGAS, GOLD and SILVER.
 
 ## Themes
 

@@ -80,6 +80,17 @@ UI in `ui/strategy-panel/` (pure: inputs/outputs). State changes go through `Str
 the page. Specs: `ui/strategy-panel/strategy-panel.component.spec.ts` (find rows with `row('leg-1')`, rows show buys
 first), `strategy/*.spec.ts`, and the page spec's "Build your strategy" block (demo mode end to end).
 
+### MCX (commodity) options
+- Search: `onSearch` also calls `SearchScrip` with `exch: 'MCX'`; `searchRowToUnderlying` turns a commodity future
+  (`FUTCOM`, e.g. `CRUDEOIL19DEC26`) into `{ sym: 'CRUDEOIL', exch: 'MCX', foExch: 'MCX', token: <future> }`, one
+  result per commodity.
+- Expiries: `InstrumentsService.loadExpiries` gives each MCX expiry `underlyingKey` / `underlyingTsym`, the first future
+  expiring on or after it (else the last future).
+- Spot: `OptionChainStore.spotKey` is that future; `ChainFeedFacade.switchSpot` moves the subscription when the expiry
+  changes and waits for its first price. Analytics use the future as the forward.
+- Strategy: `marketBlockedReason` (BFO, MCX) and `MCX_ORDERS_ENABLED` gate the pop-up and `executeStrategy`.
+- Demo: `MockMarket` has CRUDEOIL, NATURALGAS, GOLD, SILVER with futures (`MCX|9000x0`…) and options.
+
 ## 4. Testing
 
 - `npx ng test --watch=false` must stay green (about 690 tests). Run one file with `--include=<path>`.
@@ -95,6 +106,7 @@ keep the tables in `reference-code/README.md` in step when you add one.
 
 ## 6. Open items
 
-- MCX (commodity) options: search shows only NSE/BSE underlyings today; MCX hours are already in the session rule.
+- MCX orders: off (`MCX_ORDERS_ENABLED`) until Kambala confirms MCX quantity units; MCX OI "(In Lacs)" scaling to
+  check against live numbers.
 - Volume Chg %: needs previous-day volume, which Kambala's feed does not send (only EODChartData per contract).
 - Holidays and special sessions (INTEGRATION 11); BFO market orders (`mkt_protection`); freeze-quantity slicing.
