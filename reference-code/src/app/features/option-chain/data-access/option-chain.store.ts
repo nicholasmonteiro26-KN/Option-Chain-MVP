@@ -26,7 +26,8 @@ export interface QuickQuote {
   prevClose: number | null;
 }
 
-export type LoadState = 'idle' | 'loading' | 'ready' | 'error';
+/** 'no-options': the underlying lists no option expiries (e.g. an MCX commodity without options). */
+export type LoadState = 'idle' | 'loading' | 'ready' | 'error' | 'no-options';
 
 function defaultQuote(ref: ContractRef, type: OptType, strike: number): LegQuote {
   return {

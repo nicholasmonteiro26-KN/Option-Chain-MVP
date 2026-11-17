@@ -259,7 +259,7 @@ export class ChainFeedFacade {
     s.expiries.set(expiries);
     const target = expiries.find((e) => e.iso === expiryIso) ?? expiries[0];
     if (!target) {
-      s.loadState.set('error');
+      s.loadState.set(expiries.length === 0 ? 'no-options' : 'error');
       return null;
     }
 

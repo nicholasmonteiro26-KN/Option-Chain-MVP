@@ -42,6 +42,38 @@ describe('InstrumentsService', () => {
     expect(out[0]).toEqual({ iso: '2026-11-03', exd: '03-Nov-2026', sampleTsym: 'NIFTY03NOV26P24000', foExch: 'NFO' });
   });
 
+  describe('MCX: each expiry is matched to the future it settles on', () => {
+    const CRUDE: Underlying = { sym: 'CRUDEOIL', exch: 'MCX', foExch: 'MCX', token: '501', name: 'Crude Oil', isIndex: false };
+    const fut = (exd: string, tsym: string, token: string) => ({ exch: 'MCX', tsym, token, exd, pp: '2', ti: '1', ls: '100', mult: '1' });
+    const FUTS = [
+      fut('19-DEC-2026', 'CRUDEOIL19DEC26', '501'), fut('19-JAN-2027', 'CRUDEOIL19JAN27', '502'), fut('19-FEB-2027', 'CRUDEOIL19FEB27', '503'),
+    ];
+    const opt = (exd: string) => ({ exd, exch: 'MCX', tsym: `CRUDEOIL${exd.slice(0, 2)}X` });
+
+    it('each option expiry uses the first future expiring on or after it', async () => {
+      rest.getLinkedScrips.mockResolvedValue({ opt_exp: [opt('16-DEC-2026'), opt('16-JAN-2027'), opt('16-FEB-2027')], fut: FUTS });
+      const out = await svc.loadExpiries(CRUDE, NOW_MS);
+      expect(rest.getLinkedScrips).toHaveBeenCalledWith('MCX', '501');
+      expect(out.map((e) => [e.iso, e.underlyingKey, e.underlyingTsym])).toEqual([
+        ['2026-12-16', 'MCX|501', 'CRUDEOIL19DEC26'],
+        ['2027-01-16', 'MCX|502', 'CRUDEOIL19JAN27'],
+        ['2027-02-16', 'MCX|503', 'CRUDEOIL19FEB27'],
+      ]);
+    });
+
+    it('an option expiry later than every listed future uses the last future (no crash)', async () => {
+      rest.getLinkedScrips.mockResolvedValue({ opt_exp: [opt('25-FEB-2027')], fut: [...FUTS].reverse() });
+      const [e] = await svc.loadExpiries(CRUDE, NOW_MS);
+      expect(e).toMatchObject({ iso: '2027-02-25', underlyingKey: 'MCX|503', underlyingTsym: 'CRUDEOIL19FEB27' });
+    });
+
+    it('NFO expiries carry no future', async () => {
+      rest.getLinkedScrips.mockResolvedValue(NIFTY_LINKED);
+      const out = await svc.loadExpiries(NIFTY, NOW_MS);
+      expect(out.every((e) => e.underlyingKey === undefined && e.underlyingTsym === undefined)).toBe(true);
+    });
+  });
+
   it('loadExpiries drops an expiry on its own day after 15:30 IST', async () => {
     rest.getLinkedScrips.mockResolvedValue({ opt_exp: [{ exd: '29-OCT-2026', exch: 'NFO', tsym: 'X' }] });
     expect(await svc.loadExpiries(NIFTY, Date.UTC(2026, 9, 29, 9, 0))).toHaveLength(1); // 14:30 IST

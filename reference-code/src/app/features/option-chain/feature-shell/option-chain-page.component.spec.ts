@@ -327,6 +327,26 @@ describe('OptionChainPageComponent', () => {
       expect(q(ctx, '[data-testid="status-banner"]')).toBeNull();
     });
 
+    it('a commodity with no options says "No options listed for <SYM>", not the load-error banner', async () => {
+      const ctx = await setup({});
+      const rest = ctx.get(KambalaRestClient);
+      vi.spyOn(rest, 'searchScrip').mockImplementation(async (_t: string, exch?: string) => (exch === 'MCX'
+        ? [{ exch: 'MCX', tsym: 'CRUDEOILM19DEC26', token: '777', name: 'Crude Oil Mini', instname: 'FUTCOM' }]
+        : []));
+      vi.spyOn(rest, 'getLinkedScrips').mockResolvedValue({ stat: 'Ok', opt_exp: [] });
+      const input = q(ctx, '[data-testid="underlying-search"]') as HTMLInputElement;
+      input.value = 'CRUDEOILM';
+      input.dispatchEvent(new Event('input'));
+      await new Promise((r) => setTimeout(r, 300));
+      await ctx.stable();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await ctx.stable();
+      await ctx.advance(2000);
+      expect(ctx.store.underlying()?.sym).toBe('CRUDEOILM');
+      expect(text(q(ctx, '[data-testid="status-banner"]'))).toBe('No options listed for CRUDEOILM');
+      expect(text(q(ctx, '[data-testid="status-banner"]'))).not.toContain('Could not load');
+    });
+
     it('?underlying=MCX:CRUDEOIL opens CRUDEOIL', async () => {
       const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
       expect(ctx.store.underlying()).toMatchObject({ sym: 'CRUDEOIL', exch: 'MCX', foExch: 'MCX' });

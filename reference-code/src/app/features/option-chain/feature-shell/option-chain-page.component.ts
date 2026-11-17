@@ -285,7 +285,9 @@ export class OptionChainPageComponent {
    */
   protected readonly bannerKind = computed<BannerKind | null>(() => {
     const s = this.store;
-    if (s.loadState() === 'error' || s.sessionExpired()) return 'error';
+    if (s.sessionExpired()) return 'error';
+    if (s.loadState() === 'no-options') return 'no-options';
+    if (s.loadState() === 'error') return 'error';
     if (s.feedStatus() === 'reconnecting') return 'reconnecting';
     if (!this.session.isOpen()) return 'closed';
     if (this.bridge.analyticsUnavailable()) return 'analytics-unavailable';
@@ -295,7 +297,7 @@ export class OptionChainPageComponent {
   /** Errors and reconnecting need attention, so they keep the full-width banner above the chain. */
   protected readonly alertKind = computed<BannerKind | null>(() => {
     const k = this.bannerKind();
-    return k === 'error' || k === 'reconnecting' ? k : null;
+    return k === 'error' || k === 'reconnecting' || k === 'no-options' ? k : null;
   });
 
   /**
