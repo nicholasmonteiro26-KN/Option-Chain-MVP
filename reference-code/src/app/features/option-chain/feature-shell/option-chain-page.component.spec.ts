@@ -283,6 +283,56 @@ describe('OptionChainPageComponent', () => {
     expect(text(options[0]!.querySelector('.nm small'))).toBe('RELIANCE INDUSTRIES LTD');
   });
 
+  describe('MCX in search', () => {
+    const search = async (ctx: Ctx, text: string): Promise<Element[]> => {
+      const input = q(ctx, '[data-testid="underlying-search"]') as HTMLInputElement;
+      input.value = text;
+      input.dispatchEvent(new Event('input'));
+      await new Promise((r) => setTimeout(r, 300)); // the bar's 250 ms debounce
+      await ctx.stable();
+      return [...ctx.el.querySelectorAll('[role="option"]')];
+    };
+
+    it('lists one result per commodity, labelled Commodity · MCX', async () => {
+      const ctx = await setup({});
+      const opts = await search(ctx, 'CRU');
+      const mcx = opts.filter((o) => text(o.querySelector('.kind')) === 'Commodity · MCX');
+      expect(mcx).toHaveLength(1);
+      expect(text(mcx[0]!.querySelector('.nm b'))).toBe('CRUDEOIL');
+      expect(text(mcx[0]!.querySelector('.nm small'))).toBe('Crude Oil');
+    });
+
+    it('orders NFO, then BFO, then MCX', async () => {
+      const ctx = await setup({});
+      vi.spyOn(ctx.get(KambalaRestClient), 'searchScrip').mockImplementation(async (_t: string, exch?: string) => (exch === 'MCX'
+        ? [{ exch: 'MCX', tsym: 'GOLD05DEC26', token: '9001', name: 'Gold', instname: 'FUTCOM' }]
+        : [
+          { exch: 'BSE', tsym: 'GOLDBEES', token: '590095', name: 'GOLD BEES' },
+          { exch: 'NSE', tsym: 'GOLDIAM-EQ', token: '1234', name: 'GOLDIAM INTL' },
+        ]));
+      const opts = await search(ctx, 'GOLD');
+      expect(opts.map((o) => text(o.querySelector('.kind')))).toEqual(['Stock · NFO', 'Stock · BFO', 'Commodity · MCX']);
+    });
+
+    it('an account without MCX (the MCX search fails) still gets NSE / BSE results', async () => {
+      const ctx = await setup({});
+      const rest = ctx.get(KambalaRestClient);
+      const real = rest.searchScrip.bind(rest);
+      vi.spyOn(rest, 'searchScrip').mockImplementation(async (t: string, exch?: string) => {
+        if (exch === 'MCX') throw new KambalaError('Invalid Exchange');
+        return real(t);
+      });
+      const opts = await search(ctx, 'SBI');
+      expect(opts.map((o) => text(o.querySelector('.nm b')))).toContain('SBIN');
+      expect(q(ctx, '[data-testid="status-banner"]')).toBeNull();
+    });
+
+    it('?underlying=MCX:CRUDEOIL opens CRUDEOIL', async () => {
+      const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
+      expect(ctx.store.underlying()).toMatchObject({ sym: 'CRUDEOIL', exch: 'MCX', foExch: 'MCX' });
+    });
+  });
+
   it('quick switch to SENSEX selects it', async () => {
     const ctx = await setup({});
     const btn = [...ctx.el.querySelectorAll<HTMLButtonElement>('.qbtn')].find((b) => text(b).startsWith('SENSEX'))!;

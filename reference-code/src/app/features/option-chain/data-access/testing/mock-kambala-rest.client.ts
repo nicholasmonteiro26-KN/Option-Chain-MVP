@@ -25,8 +25,9 @@ export class MockKambalaRestClient implements KambalaRestApi {
     return Promise.resolve(this.market.optionChain(exch, tsym, strprc, cnt));
   }
 
-  searchScrip(text: string): Promise<ScripSearchResult[]> {
-    return Promise.resolve(this.market.search(text));
+  searchScrip(text: string, exch?: string): Promise<ScripSearchResult[]> {
+    const rows = this.market.search(text);
+    return Promise.resolve(exch ? rows.filter((r) => r.exch === exch) : rows);
   }
 
   /**

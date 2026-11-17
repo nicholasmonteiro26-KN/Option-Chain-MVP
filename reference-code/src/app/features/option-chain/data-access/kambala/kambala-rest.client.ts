@@ -65,13 +65,14 @@ export class KambalaRestClient {
     return res.values ?? [];
   }
 
-  async searchScrip(text: string): Promise<ScripSearchResult[]> {
+  /** SearchScrip: `exch` limits it to one exchange (e.g. 'MCX' for commodities). */
+  async searchScrip(text: string, exch?: string): Promise<ScripSearchResult[]> {
     type SearchRes = {
       values?: { exch: string; tsym: string; token: string; cname?: string; symname?: string; instname?: string }[];
     };
     let res: SearchRes;
     try {
-      res = await this.call<SearchRes>('SearchScrip', { stext: text });
+      res = await this.call<SearchRes>('SearchScrip', { stext: text, ...(exch ? { exch } : {}) });
     } catch (e) {
       // Kambala reports "No Data :" as Not_Ok when nothing matches: that is an empty result.
       if (e instanceof KambalaError && !(e instanceof SessionExpiredError) && e.message.startsWith('No Data')) {

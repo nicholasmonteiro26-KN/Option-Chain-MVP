@@ -102,7 +102,7 @@ const money = (v: number | null | undefined): string =>
                 (mousedown)="$event.preventDefault(); choose(r)"
               >
                 <span class="nm"><b>{{ r.sym }}</b><small>{{ r.name }}</small></span>
-                <small class="kind">{{ r.isIndex ? 'Index' : 'Stock' }} · {{ r.foExch }}</small>
+                <small class="kind">{{ r.foExch === 'MCX' ? 'Commodity' : r.isIndex ? 'Index' : 'Stock' }} · {{ r.foExch }}</small>
               </li>
             }
           </ul>

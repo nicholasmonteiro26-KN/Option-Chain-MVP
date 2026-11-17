@@ -100,13 +100,22 @@ function chainKey(u: Underlying, expiryIso: string): string {
 
 /** A search row as an option underlying. INTEGRATION: filter to F&O underlyings once Kambala says how (Q8). */
 /** Search order of options exchanges: NFO first (most liquid), then BFO, then anything else. */
-export const FO_EXCH_RANK = (foExch: string): number => ({ NFO: 0, BFO: 1 } as Record<string, number>)[foExch] ?? 2;
+export const FO_EXCH_RANK = (foExch: string): number => ({ NFO: 0, BFO: 1, MCX: 2 } as Record<string, number>)[foExch] ?? 3;
+
+/** An MCX future's trading symbol without its date: "CRUDEOIL19DEC26" -> "CRUDEOIL". */
+const MCX_FUT = /^([A-Z0-9&_-]+?)\d{2}[A-Z]{3}\d{2}$/;
 
 export function searchRowToUnderlying(
   r: ScripSearchResult, quickList: readonly Underlying[] = QUICK_UNDERLYINGS,
 ): Underlying | null {
   const quick = quickList.find((q) => q.exch === r.exch && q.token === r.token && !q.unavailable);
   if (quick) return quick;
+  if (r.exch === 'MCX') {
+    // A commodity, found through one of its futures (FUTCOM); option rows (OPTFUT) are skipped.
+    const m = MCX_FUT.exec(r.tsym);
+    if (!m || (r.instname !== undefined && r.instname !== 'FUTCOM')) return null;
+    return { sym: m[1]!, exch: 'MCX', foExch: 'MCX', token: r.token, name: r.name, isIndex: false };
+  }
   if (r.exch !== 'NSE' && r.exch !== 'BSE') return null;
   return {
     sym: r.tsym.replace(/-(EQ|BE|BZ)$/, ''), exch: r.exch, foExch: r.exch === 'NSE' ? 'NFO' : 'BFO',
@@ -456,7 +465,7 @@ export class OptionChainPageComponent {
    * search reports an expired session (flagged on the store, so the error banner and re-login take over).
    */
   private async resolveUnderlying(param: string | null): Promise<Underlying | null> {
-    const m = /^(NSE|BSE):([A-Za-z0-9&_-]+)$/i.exec(param?.trim() ?? '');
+    const m = /^(NSE|BSE|MCX):([A-Za-z0-9&_-]+)$/i.exec(param?.trim() ?? '');
     const nifty = this.nifty();
     if (!m) return nifty;
     const exch = m[1]!.toUpperCase();
@@ -464,7 +473,7 @@ export class OptionChainPageComponent {
     const quick = this.quick().find((q) => q.exch === exch && q.sym === sym);
     if (quick) return quick.unavailable ? nifty : quick;
     try {
-      const rows = await this.rest.searchScrip(sym);
+      const rows = await this.rest.searchScrip(sym, exch === 'MCX' ? 'MCX' : undefined);
       return rows.map((r) => searchRowToUnderlying(r, this.quick())).find((x) => x?.exch === exch && x.sym === sym) ?? nifty;
     } catch (err) {
       if (err instanceof SessionExpiredError) {
@@ -506,19 +515,23 @@ export class OptionChainPageComponent {
     const q = text.trim();
     const seq = ++this.searchSeq;
     let rows: ScripSearchResult[] = [];
-    try {
-      rows = q ? await this.rest.searchScrip(q) : [];
-    } catch (err) {
-      if (err instanceof SessionExpiredError && !this.destroyed) this.facade.markSessionExpired();
-      rows = [];
+    if (q) {
+      // Indices and stocks, plus MCX commodities (an account without MCX just gets none of those).
+      const [main, mcx] = await Promise.allSettled([this.rest.searchScrip(q), this.rest.searchScrip(q, 'MCX')]);
+      for (const r of [main, mcx]) {
+        if (r.status === 'fulfilled') rows.push(...r.value);
+        else if (r.reason instanceof SessionExpiredError && !this.destroyed) this.facade.markSessionExpired();
+      }
     }
     if (seq !== this.searchSeq || this.destroyed) return;
     const seen = new Set<string>();
     const results: Underlying[] = [];
     for (const r of rows) {
       const u = searchRowToUnderlying(r, this.quick());
-      if (!u || seen.has(`${u.exch}|${u.token}`)) continue;
-      seen.add(`${u.exch}|${u.token}`);
+      // One result per commodity (each of its futures is a search row), one per index or stock.
+      const id = u?.exch === 'MCX' ? `MCX|${u.sym}` : u ? `${u.exch}|${u.token}` : '';
+      if (!u || seen.has(id)) continue;
+      seen.add(id);
       results.push(u);
     }
     // NSE (NFO options) before BSE (BFO): NFO has the volume and liquidity. Otherwise Kambala's order is kept.

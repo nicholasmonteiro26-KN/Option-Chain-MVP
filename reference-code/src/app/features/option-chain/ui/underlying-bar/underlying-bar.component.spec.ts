@@ -103,6 +103,16 @@ describe('UnderlyingBarComponent', () => {
     expect(el().querySelector('[role="listbox"]')).toBeNull();
   });
 
+  it('an MCX commodity is labelled Commodity · MCX', () => {
+    const CRUDE = { sym: 'CRUDEOIL', exch: 'MCX' as const, foExch: 'MCX' as const, token: '900090', name: 'Crude Oil', isIndex: false };
+    set('searchResults', [CRUDE]);
+    set('resultsFor', 'cru');
+    type('cru');
+    settle();
+    const opt = el().querySelector('[role="option"]')!;
+    expect(opt.querySelector('.kind')!.textContent!.trim()).toBe('Commodity · MCX');
+  });
+
   it('lists results with sym, name and Index/Stock · foExch', () => {
     set('searchResults', [RELIANCE, QUICK_UNDERLYINGS[0]]);
     type('rel');
