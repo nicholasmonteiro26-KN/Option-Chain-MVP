@@ -63,7 +63,7 @@ export const LOGIN_STYLES = `
             [value]="clientId()" [attr.aria-invalid]="!!shownError()"
             [attr.aria-describedby]="shownError() ? 'login-client-id-hint login-client-id-err' : 'login-client-id-hint'"
             (input)="onInput($event)" (blur)="onBlur()" />
-          <p class="hint" id="login-client-id-hint">Your TradeSmart login ID, e.g. YMUN606</p>
+          <p class="hint" id="login-client-id-hint">Your TradeSmart login ID, e.g. AB1234</p>
           @if (shownError(); as e) { <p class="ferr" id="login-client-id-err">{{ e }}</p> }
         </div>
 

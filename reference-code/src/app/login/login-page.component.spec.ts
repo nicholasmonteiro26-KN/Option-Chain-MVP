@@ -71,7 +71,7 @@ describe('LoginPageComponent (TradeSmart v2 OAuth)', () => {
     const input = inputByLabel(ctx, 'Client ID');
     expect(input.autocomplete).toBe('username');
     const hint = ctx.el.querySelector(`#${input.getAttribute('aria-describedby')!.split(' ')[0]}`);
-    expect(hint?.textContent?.trim()).toBe('Your TradeSmart login ID, e.g. YMUN606');
+    expect(hint?.textContent?.trim()).toBe('Your TradeSmart login ID, e.g. AB1234');
     expect(ctx.el.querySelector('input[type="password"]')).toBeNull();
     expect(ctx.el.querySelectorAll('input')).toHaveLength(1);
     expect(ctx.el.textContent).not.toMatch(/Password|OTP \/ TOTP/);
@@ -81,8 +81,8 @@ describe('LoginPageComponent (TradeSmart v2 OAuth)', () => {
 
   it('upper-cases the Client ID as it is typed', async () => {
     const ctx = await setup();
-    await type(ctx, 'ymun606');
-    expect(inputByLabel(ctx, 'Client ID').value).toBe('YMUN606');
+    await type(ctx, 'ab1234');
+    expect(inputByLabel(ctx, 'Client ID').value).toBe('AB1234');
   });
 
   it('Log in with TradeSmart stores the pending login {clientId, returnUrl} and goes to /auth/start', async () => {
