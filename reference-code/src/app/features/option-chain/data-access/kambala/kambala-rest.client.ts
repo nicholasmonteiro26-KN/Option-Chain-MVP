@@ -2,7 +2,7 @@ import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http
 import { inject, Injectable, InjectionToken } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
-  IndexListEntry, KambalaError, LinkedScripsResponse, NOREN_SESSION_CONFIG, OptionChainRow, OrderLeg, OrderStatusRow, ScripSearchResult,
+  ExchStatusRow, IndexListEntry, KambalaError, LinkedScripsResponse, NOREN_SESSION_CONFIG, OptionChainRow, OrderLeg, OrderStatusRow, ScripSearchResult,
   SessionExpiredError, UserDetailsResult,
 } from './kambala.types';
 // Shared with the dev-server proxy, so both send the same bytes (raw JSON, & % + as unicode escapes).
@@ -21,11 +21,16 @@ interface KambalaEnvelope {
 }
 
 /** The REST surface the feature uses (the mock client implements exactly this). */
-export type KambalaRestApi = Pick<KambalaRestClient, 'getLinkedScrips' | 'getOptionChain' | 'searchScrip' | 'getIndexList' | 'getBasketMargin' | 'placeOrder'
+export type KambalaRestApi = Pick<KambalaRestClient, 'getLinkedScrips' | 'getOptionChain' | 'exchStatus' | 'searchScrip' | 'getIndexList' | 'getBasketMargin' | 'placeOrder'
   | 'orderStatus' | 'cancelOrder'
 >;
 
 /** An order leg as Kambala wants it: every value a string. */
+/** A numeric string field, or NaN when missing, blank or not a number. */
+function num(v: string | undefined): number {
+  return typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+}
+
 function legFields(l: OrderLeg): Record<string, string> {
   return {
     exch: l.exch, tsym: l.tsym, qty: String(l.qty), prc: l.prc.toFixed(2), prd: l.prd, trantype: l.trantype, prctyp: l.prctyp,
@@ -103,20 +108,41 @@ export class KambalaRestClient {
     const [first, ...rest] = legs;
     const data: Record<string, string | object[]> = { actid: this.session().actid, ...legFields(first!) };
     if (rest.length) data['basketlists'] = rest.map(legFields);
-    const res = await this.call<{ marginused?: string }>('GetBasketMargin', data);
-    const margin = res.marginused === undefined || res.marginused.trim() === '' ? NaN : Number(res.marginused);
+    const res = await this.call<{ marginused?: string; marginusedtrade?: string; marginusedprev?: string }>(
+      'GetBasketMargin', data);
+    // Seen live 19 Nov 2026: marginused is the plain sum of the legs (no hedge); marginusedtrade is the hedged
+    // margin after the trade. Both include margin already used on the account (marginusedprev), which is taken
+    // off, or every leg carries it and two buys show a "hedge benefit" equal to it.
+    const after = num(res.marginusedtrade);
+    const margin = Number.isFinite(after) ? after : num(res.marginused);
     if (!Number.isFinite(margin)) throw new KambalaError('Margin not available');
-    return margin;
+    const prev = num(res.marginusedprev);
+    return Number.isFinite(prev) ? margin - prev : margin;
   }
 
   /** PlaceOrder: a DAY order tagged `OC-STRATEGY`. Resolves `norenordno`; a rejection throws `KambalaError(emsg)`. */
   // INTEGRATION: confirm the path on TradeSmart's v2 base (the Kambala doc lists /NorenWClientTP/<name>).
   async placeOrder(leg: OrderLeg): Promise<string> {
     const res = await this.call<{ norenordno: string }>('PlaceOrder', {
-      actid: this.session().actid, ...legFields(leg), ...(leg.prctyp === 'MKT' ? { prc: '0' } : {}), ret: 'DAY',
+      actid: this.session().actid, ...legFields(leg), ...(leg.prctyp === 'MKT' ? { prc: '0' } : {}),
+      // A protected market order (a limit, as the platform order window sends it). INTEGRATION: confirm the field.
+      ...(leg.mktProtection !== undefined ? { mkt_protection: String(leg.mktProtection) } : {}), ret: 'DAY',
       remarks: 'OC-STRATEGY',
     });
     return res.norenordno;
+  }
+
+  /**
+   * ExchStatus: one row per segment and market type (live 19 Nov 2026: NFO CLOSED NORMAL after 15:40, MCX OPEN).
+   * Kambala answers with a bare array; anything else reads as no answer.
+   */
+  // INTEGRATION: confirm the path on TradeSmart's v2 base (the Kambala doc lists /NorenWClientTP/ExchStatus).
+  async exchStatus(): Promise<ExchStatusRow[]> {
+    const res = await this.call<ExchStatusRow[] | object>('ExchStatus', {});
+    if (!Array.isArray(res)) return [];
+    return res
+      .filter((r) => r && typeof r.exch === 'string' && typeof r.exchstat === 'string')
+      .map((r) => ({ exch: r.exch, exchstat: r.exchstat, ...(typeof r.exchtype === 'string' ? { exchtype: r.exchtype } : {}) }));
   }
 
   /** SingleOrdHist: the order's latest state (the first row; the history is newest first). */

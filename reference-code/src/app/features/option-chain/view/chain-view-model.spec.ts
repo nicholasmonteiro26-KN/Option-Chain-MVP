@@ -26,7 +26,7 @@ STRIKES.forEach((k, i) => {
 });
 function analytics(atm: number): ChainAnalytics {
   return {
-    forward: atm, forwardSource: 'PARITY_MID', T: 0.02, atmStrike: atm, atmIv: 0.15, maxPain: null, pcrOi: null,
+    forward: atm, forwardSource: 'PARITY_LTP', T: 0.02, atmStrike: atm, atmIv: 0.15, maxPain: null, pcrOi: null,
     pcrVol: null, cumOi: 0, legs: {},
     strikes: STRIKES.map((k) => ({
       strike: k, straddle: 10, straddleBid: null, straddleAsk: null, strDecay: null, strDecayPct: null,
@@ -132,7 +132,7 @@ describe('buildViewModel', () => {
   it('joins quotes, leg analytics and strike analytics', () => {
     const an = analytics(24500);
     an.legs['NFO|c24500'] = {
-      token: 'NFO|c24500', iv: 0.2, ivStatus: 'OK', ivSource: 'MID', lowConfidence: false,
+      token: 'NFO|c24500', iv: 0.2, ivStatus: 'OK', ivSource: 'LTP', lowConfidence: false,
       delta: 0.5, gamma: null, theta: null, vega: null, itmProb: null, oiChg: 0, oiChgPct: null, sense: 'NEUTRAL',
     };
     const row = buildViewModel({ ...base, analytics: an }).rows.find((r) => r.strike === 24500) as RowVM;

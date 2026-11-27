@@ -138,6 +138,8 @@ export interface OrderLeg {
   prctyp: 'LMT' | 'MKT';
   trantype: 'B' | 'S';
   prd: 'I' | 'M';
+  /** Market protection % of a market order sent as a protected limit (PlaceOrder `mkt_protection`). */
+  mktProtection?: number;
 }
 
 /** The fields of a SingleOrdHist row (newest first) or a WS `om` order update the option chain reads. */
@@ -157,3 +159,6 @@ export interface IndexListEntry {
   idxname: string;
   token: string;
 }
+
+/** One ExchStatus row: e.g. `{ exch: 'NFO', exchstat: 'CLOSED', exchtype: 'NORMAL' }` (seen live 19 Nov 2026). */
+export interface ExchStatusRow { exch: string; exchstat: string; exchtype?: string }

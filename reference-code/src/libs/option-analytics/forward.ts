@@ -11,7 +11,10 @@ function median(xs: number[]): number {
   return n % 2 ? (s[mid] as number) : ((s[mid - 1] as number) + (s[mid] as number)) / 2;
 }
 
-/** Forward from put-call parity (§1.3), with ordered fallbacks and a 3 % sanity check against spot. */
+/**
+ * Forward (§1.3): put-call parity on last traded prices, else the future, else spot with carry;
+ * each checked against spot (3 %).
+ */
 export function estimateForward(args: {
   spot: number; futuresPrice: number | null; strikes: StrikeQuotes[]; T: number; r: number;
   prevForward: number | null; eachSide: number;
@@ -41,13 +44,11 @@ export function estimateForward(args: {
     return fs.length > 0 ? median(fs) : null;
   };
 
-  const mid = (q: LegQuote) => { const p = selectPrice(q); return p && p.source === 'MID' ? p.price : null; };
-  const ltp = (q: LegQuote) => ((q.volume > 0 || closed) && q.ltp !== null && q.ltp > 0 ? q.ltp : null);
+  // Last traded prices, as for IV (no bid-ask mid), so the forward does not shift at the close either.
+  const ltp = (q: LegQuote) => selectPrice(q, closed)?.price ?? null;
 
-  const fMid = parity(mid);
-  if (fMid !== null && sane(fMid)) return { forward: fMid, source: 'PARITY_MID' };
-  if (futuresPrice !== null && futuresPrice > 0 && sane(futuresPrice)) return { forward: futuresPrice, source: 'FUTURES' };
   const fLtp = parity(ltp);
   if (fLtp !== null && sane(fLtp)) return { forward: fLtp, source: 'PARITY_LTP' };
+  if (futuresPrice !== null && futuresPrice > 0 && sane(futuresPrice)) return { forward: futuresPrice, source: 'FUTURES' };
   return { forward: spot * carry, source: 'SPOT_CARRY' };
 }

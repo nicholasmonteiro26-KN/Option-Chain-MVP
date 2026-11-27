@@ -1145,6 +1145,21 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     expect(text(panel(ctx))).not.toContain('Waiting for a price');
   });
 
+  it('after a reload, an order that was still open is followed again until it fills (results are kept)', async () => {
+    const leg = {
+      id: 'leg-1', token: 'NFO|43651', tsym: 'NIFTY25NOV26C22850', exch: 'NFO', expiryIso: '2026-11-10', strike: 22850,
+      type: 'CE', lotSize: 65, side: 'B', lots: 1, priceType: 'LMT', price: 10, included: false,
+      result: { status: 'placed', orderNo: 'X42', order: { phase: 'open', qty: 65, filledQty: 0, avgPrice: null } },
+    };
+    sessionStorage.setItem('ts.optionChain.strategy.v1:mock:u1',
+      JSON.stringify({ byUnderlying: { 'NSE|26000': { legs: [leg], lotMultiplier: 1, product: 'M' } } }));
+    const status = vi.spyOn(MockKambalaRestClient.prototype, 'orderStatus').mockImplementation(async (no) => (
+      { norenordno: no, status: 'COMPLETE', qty: '65', fillshares: '65', avgprc: '10.00' }));
+    const ctx = await setup({});
+    expect(status).toHaveBeenCalledWith('X42');
+    expect(ctx.get(StrategyStore).openOrders()).toEqual([]); // filled: nothing left to follow
+  });
+
   it('after a partial run (buy placed, sell rejected), Back → Execute all sends only the sell again', async () => {
     const ctx = await setup({});
     callBoxes(ctx)[3]!.click();
@@ -1250,7 +1265,7 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     expect(text(panel(ctx))).toContain('Market closed');
   });
 
-  it('a held leg from another expiry keeps updating its live price after switching expiry', async () => {
+  it('a held leg from another expiry keeps updating its live price after switching expiry (its market limit follows it)', async () => {
     const ticks = new Subject<object>();
     const ctx = await setup({}, { wrapTransport: withInjectedTicks(ticks) });
     callBoxes(ctx)[3]!.click();
@@ -1263,13 +1278,17 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     expect(ctx.transport.subscribedKeys()).toContain(legToken);
 
     const [e, tk] = legToken.split('|');
+    const store = ctx.get(StrategyStore);
+    store.update(store.current().legs[0]!.id, { side: 'B', priceType: 'MKT', protection: 5 });
     ticks.next({ t: 'tf', e, tk, lp: '123.45' });
     await ctx.stable();
     await open(ctx);
-    expect(text(panelRows(ctx)[0])).toContain('Live 123.45');
+    button(ctx, 'Execute all').click();
+    await ctx.stable();
+    expect(text(panel(ctx))).toContain("MARKET · won't buy above ₹129.65 (5% protection)"); // 123.45 × 1.05, up to the tick
     ticks.next({ t: 'tf', e, tk, lp: '124.10' });
     await ctx.stable();
-    expect(text(panelRows(ctx)[0])).toContain('Live 124.10');
+    expect(text(panel(ctx))).toContain("MARKET · won't buy above ₹130.35 (5% protection)");
   });
 
   it('an 11th tick is refused with "A strategy holds up to 10 legs" and stays unticked', async () => {
@@ -1343,7 +1362,8 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     await ctx.stable();
     expect(text(q(ctx, '[data-testid="status-line"]'))).toBe('Saves 2 legs to your basket, as today.');
 
-    // The live hand-off payload (BasketService.add): raw token, quantity in units, price 0 for a market order.
+    // The live hand-off payload (BasketService.add): raw token, quantity in units, price 0 for a market order and the
+    // protection % for a market BUY only (a market sell is plain), Overnight by default.
     const store = ctx.get(StrategyStore);
     const [ce, pe] = store.current().legs;
     store.setLotMultiplier(2);
@@ -1351,8 +1371,12 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     store.update(ce!.id, { included: false });
     const items = (ctx.fixture.componentInstance as unknown as { basketLegs(): BasketLegPayload[] }).basketLegs();
     expect(items).toEqual([{
-      exch: 'NFO', token: pe!.token.split('|')[1], tsym: pe!.tsym, side: 'S', qty: 2 * 65, price: 0, priceType: 'MKT', product: 'I',
+      exch: 'NFO', token: pe!.token.split('|')[1], tsym: pe!.tsym, side: 'S', qty: 2 * 65, price: 0, priceType: 'MKT', product: 'M',
     }]);
+    store.update(pe!.id, { side: 'B' });
+    expect((ctx.fixture.componentInstance as unknown as { basketLegs(): BasketLegPayload[] }).basketLegs()[0]).toMatchObject({
+      side: 'B', priceType: 'MKT', mktProtection: 5,
+    });
   });
 
   it('Add to Watchlist / Basket work on the legs (tsym from the leg)', async () => {

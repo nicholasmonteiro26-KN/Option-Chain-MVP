@@ -20,7 +20,6 @@ export const NEAR_COUNT = 3;
 const LAKH = 1e5;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const SOURCE_TEXT: Record<ForwardSource, string> = {
-  PARITY_MID: 'from call/put prices',
   FUTURES: 'from futures',
   PARITY_LTP: 'from last traded prices',
   SPOT_CARRY: 'from spot',

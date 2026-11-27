@@ -51,24 +51,47 @@ export interface LegContract {
 }
 
 export const DEFAULT_TICK = 0.05;
+/** Market protection % when the client has not set one (the platform order window's default). */
+export const DEFAULT_PROTECTION = 5;
+/** Where the platform order window keeps the client's protection % (same origin as the chain). */
+export const PROTECTION_STORAGE_KEY = 'marketProtection';
 
-/** Why a market leg on BFO is never sent (BFO market orders need mkt_protection, not agreed yet). */
-export const BFO_MKT = 'Market orders are not available on BFO. Use a limit price.';
+/** A market protection %: a whole number from 1 to 100 (the order window's rule). */
+export function validProtection(n: number): boolean {
+  return Number.isInteger(n) && n >= 1 && n <= 100;
+}
 
-/** Why a market leg on MCX is never sent (MCX market orders need mkt_protection too). */
-export const MCX_MKT = 'Market orders are not available on MCX. Use a limit price.';
+/** The order window's saved protection % (a stored string), else the default. */
+export function readProtection(raw: string | null): number {
+  if (raw === null || !/^\d+$/.test(raw.trim())) return DEFAULT_PROTECTION;
+  const n = Number(raw);
+  return validProtection(n) ? n : DEFAULT_PROTECTION;
+}
+
+/**
+ * A market BUY goes out with market price protection (MPP), as on TradeSmart's order window; a market SELL is a plain
+ * market order (no protection), as there too.
+ */
+export function hasProtection(leg: Pick<StrategyLeg, 'priceType' | 'side'>): boolean {
+  return leg.priceType === 'MKT' && leg.side === 'B';
+}
+
+/**
+ * The limit price a market leg is sent at (TradeSmart only takes market orders as limits with market protection):
+ * a buy at LTP × (1 + p%) rounded up to the tick, a sell at LTP × (1 − p%) rounded down, never below one tick.
+ * 0 when there is no price yet.
+ */
+export function protectedPrice(side: 'B' | 'S', ltp: number, pct: number, tick: number = DEFAULT_TICK): number {
+  if (!(ltp > 0)) return 0;
+  const t = tick > 0 ? tick : DEFAULT_TICK;
+  const steps = (ltp * (side === 'B' ? 1 + pct / 100 : 1 - pct / 100)) / t;
+  // The epsilon keeps an exact multiple (e.g. 2200.0000000001 ticks) from moving a whole tick.
+  const n = side === 'B' ? Math.ceil(steps - 1e-9) : Math.max(1, Math.floor(steps + 1e-9));
+  return Number((n * t).toFixed(6));
+}
+
 /** Why Execute all is off for MCX legs until Kambala confirms how MCX order quantity is sent (lots or units). */
 export const MCX_ORDERS_OFF = 'MCX orders are not available yet';
-
-/** Why market orders can't be sent on this exchange, or null when they can. */
-export function marketBlockedReason(exch: string): string | null {
-  return exch === 'BFO' ? BFO_MKT : exch === 'MCX' ? MCX_MKT : null;
-}
-
-/** A market order where market orders are not available (BFO, MCX): Execute all is off and it is never sent. */
-export function isMarketBlocked(leg: Pick<StrategyLeg, 'exch' | 'priceType'>): boolean {
-  return leg.priceType === 'MKT' && marketBlockedReason(leg.exch) !== null;
-}
 
 /**
  * Retry failed legs may send this leg again: rejected or not sent, or placed and then rejected or cancelled with
@@ -146,6 +169,8 @@ export interface StrategyLeg extends Omit<LegContract, 'ltp' | 'bid' | 'ask'> {
   priceType: 'LMT' | 'MKT';
   price: number;
   included: boolean;
+  /** Market protection % of a market leg (a whole number 1–100). */
+  protection?: number;
   result?: LegResult;
 }
 
@@ -155,7 +180,7 @@ export interface Strategy {
   product: Product;
 }
 
-export type LegEdit = Partial<Pick<StrategyLeg, 'side' | 'lots' | 'priceType' | 'price' | 'included'>>;
+export type LegEdit = Partial<Pick<StrategyLeg, 'side' | 'lots' | 'priceType' | 'price' | 'included' | 'protection'>>;
 
 
 /** lots × lotMultiplier × lotSize */

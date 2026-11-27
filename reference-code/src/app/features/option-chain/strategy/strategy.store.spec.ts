@@ -2,7 +2,7 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { OPTION_CHAIN_MOCK_MODE, OPTION_CHAIN_USER_ID } from '../feature-shell/option-chain.providers';
-import { LegContract, Strategy, netPremium, MAX_LEGS } from './strategy.models';
+import { LegContract, LegResult, Strategy, netPremium, MAX_LEGS } from './strategy.models';
 import { StrategyStore } from './strategy.store';
 
 const KEY = 'ts.optionChain.strategy.v1:live:u1';
@@ -155,8 +155,8 @@ describe('StrategyStore', () => {
     s.setLotMultiplier(0);
     expect(s.current().lotMultiplier).toBe(1);
     s.setLotMultiplier(4);
-    s.setProduct('M');
-    expect(s.current()).toMatchObject({ lotMultiplier: 4, product: 'M' });
+    s.setProduct('I');
+    expect(s.current()).toMatchObject({ lotMultiplier: 4, product: 'I' });
     const book = new Map([['NFO|230001', 12], ['NFO|231001', 22]]);
     s.resetPrices((k) => ({ ltp: book.get(k) ?? null, bid: null, ask: null }));
     expect(s.current().legs.map((l) => l.price)).toEqual([12, 20]); // the market leg keeps its price
@@ -191,13 +191,51 @@ describe('StrategyStore', () => {
     expect(s.current().legs.map((l) => l.price)).toEqual([10.6, 21]);
   });
 
-  it('All legs: Market sets every leg but BSE ones (which stay limit) and says how many stayed; Limit sets all', () => {
+  it('a new strategy is Overnight (NRML), so positions are not squared off before the close', () => {
+    const s = make();
+    s.setUnderlying('NSE|26000');
+    expect(s.current().product).toBe('M');
+  });
+
+  it("a market leg gets the protection % (the order window's saved value, else 5); edits keep a whole number 1–100", () => {
+    localStorage.removeItem('marketProtection');
+    const s = make();
+    s.toggle(contract(23000));
+    const id = s.current().legs[0]!.id;
+    s.update(id, { priceType: 'MKT' });
+    expect(s.current().legs[0]!.protection).toBe(5);
+    s.update(id, { protection: 12 });
+    expect(s.current().legs[0]!.protection).toBe(12);
+    for (const bad of [0, 101, 2.5, NaN]) {
+      s.update(id, { protection: bad });
+      expect(s.current().legs[0]!.protection).toBe(12);
+    }
+    localStorage.setItem('marketProtection', '8');
+    const s2 = make();
+    s2.toggle(contract(23100));
+    s2.setPriceTypeAll('MKT');
+    expect(s2.current().legs[0]!.protection).toBe(8);
+    localStorage.removeItem('marketProtection');
+  });
+
+  it('the protection % is kept with the stored strategy', () => {
+    const s = make();
+    s.setUnderlying('NSE|26000');
+    s.toggle(contract(23000));
+    s.update(s.current().legs[0]!.id, { priceType: 'MKT', protection: 3 });
+    flush();
+    const s2 = make();
+    s2.setUnderlying('NSE|26000');
+    expect(s2.current().legs[0]!).toMatchObject({ priceType: 'MKT', protection: 3 });
+  });
+
+  it('All legs: Market sets every leg, BSE ones too (they go out as protected limits); Limit sets all', () => {
     const s = make();
     s.toggle(contract(23000));
     s.toggle({ ...contract(23100), exch: 'BFO', token: 'BFO|1' });
-    expect(s.setPriceTypeAll('MKT')).toBe(1);
-    expect(s.current().legs.map((l) => l.priceType)).toEqual(['MKT', 'LMT']);
-    expect(s.setPriceTypeAll('LMT')).toBe(0);
+    s.setPriceTypeAll('MKT');
+    expect(s.current().legs.map((l) => l.priceType)).toEqual(['MKT', 'MKT']);
+    s.setPriceTypeAll('LMT');
     expect(s.current().legs.map((l) => l.priceType)).toEqual(['LMT', 'LMT']);
   });
 
@@ -229,25 +267,74 @@ describe('StrategyStore', () => {
     expect(netPremium(st, new Map())).toBe(0);
   });
 
-  it('persists to sessionStorage and restores on a new store, without results', () => {
+  it('persists to sessionStorage and restores on a new store, results included (a reload still shows what each leg did)', () => {
     const s = make();
     s.setUnderlying('NSE|26000');
     s.toggle(contract(23000, 'CE', 14.95));
-    s.setProduct('M');
-    s.setResults(new Map([[s.current().legs[0]!.id, { status: 'placed' as const, orderNo: '9' }]]));
+    s.toggle(contract(23100));
+    s.toggle(contract(23200));
+    s.setProduct('I');
+    const [a, b, c] = s.current().legs.map((l) => l.id);
+    const filled = { phase: 'filled' as const, qty: 65, filledQty: 65, avgPrice: 14.9 };
+    s.setResults(new Map<string, LegResult>([
+      [a!, { status: 'placed', orderNo: '9', order: filled }],
+      [b!, { status: 'rejected', reason: 'RMS: insufficient margin' }],
+      [c!, { status: 'not-sent' }],
+    ]));
     flush();
-    const raw = sessionStorage.getItem(KEY);
-    expect(raw).toBeTruthy();
-    expect(raw).not.toContain('orderNo');
+    expect(sessionStorage.getItem(KEY)).toBeTruthy();
 
     const s2 = make();
     s2.setUnderlying('NSE|26000');
-    expect(s2.current().product).toBe('M');
-    expect(s2.current().legs[0]!).toMatchObject({ strike: 23000, price: 14.95 });
-    expect(s2.current().legs[0]!.result).toBeUndefined();
-    s2.toggle(contract(23100));
+    expect(s2.current().product).toBe('I');
+    expect(s2.current().legs[0]!).toMatchObject({ strike: 23000, price: 14.95, included: false });
+    expect(s2.current().legs.map((l) => l.result)).toEqual([
+      { status: 'placed', orderNo: '9', order: filled },
+      { status: 'rejected', reason: 'RMS: insufficient margin' },
+      { status: 'not-sent' },
+    ]);
+    s2.toggle(contract(23300));
     const ids = s2.current().legs.map((l) => l.id);
-    expect(new Set(ids).size).toBe(2);
+    expect(new Set(ids).size).toBe(4);
+  });
+
+  it('a malformed stored result is dropped; the leg itself is kept', () => {
+    const leg = { id: 'leg-1', token: 'NFO|1', tsym: 'X', exch: 'NFO', expiryIso: '2026-11-24', strike: 23000, type: 'CE',
+      lotSize: 65, side: 'B', lots: 1, priceType: 'LMT', price: 10, included: false };
+    const bad: unknown[] = [
+      { status: 'placed' }, { status: 'placed', orderNo: 5 }, { status: 'rejected' }, { status: 'won' }, 'placed',
+      { status: 'placed', orderNo: '9', order: { phase: 'gone', qty: 1, filledQty: 0, avgPrice: null } },
+      { status: 'placed', orderNo: '9', order: { phase: 'open', qty: 'x', filledQty: 0, avgPrice: null } },
+    ];
+    for (const result of bad) {
+      sessionStorage.setItem(KEY, JSON.stringify({ byUnderlying: { 'NSE|26000': { legs: [{ ...leg, result }], lotMultiplier: 1, product: 'M' } } }));
+      const s = make();
+      s.setUnderlying('NSE|26000');
+      expect(s.current().legs).toHaveLength(1);
+      expect(s.current().legs[0]!.result).toBeUndefined();
+    }
+  });
+
+  it('openOrders lists placed orders that can still fill, on every underlying', () => {
+    const s = make();
+    s.setUnderlying('NSE|26000');
+    s.toggle(contract(23000));
+    s.toggle(contract(23100));
+    s.toggle(contract(23200));
+    const [a, b, c] = s.current().legs.map((l) => l.id);
+    s.setResults(new Map<string, LegResult>([
+      [a!, { status: 'placed', orderNo: 'A' }], // no state yet: counts as open
+      [b!, { status: 'placed', orderNo: 'B', order: { phase: 'filled', qty: 65, filledQty: 65, avgPrice: 1 } }],
+      [c!, { status: 'rejected', reason: 'RMS' }],
+    ]));
+    s.setUnderlying('BSE|1');
+    s.toggle(contract(80000));
+    const d = s.current().legs[0]!.id;
+    s.setResults(new Map<string, LegResult>([[d, { status: 'placed', orderNo: 'D', order: { phase: 'partial', qty: 20, filledQty: 5, avgPrice: 2 } }]]));
+    expect(s.openOrders()).toEqual([
+      { key: 'NSE|26000', legId: a, orderNo: 'A' },
+      { key: 'BSE|1', legId: d, orderNo: 'D' },
+    ]);
   });
 
   it('ignores malformed stored data', () => {
@@ -255,7 +342,7 @@ describe('StrategyStore', () => {
       sessionStorage.setItem(KEY, bad);
       const s = make();
       s.setUnderlying('NSE|26000');
-      expect(s.current()).toEqual({ legs: [], lotMultiplier: 1, product: 'I' });
+      expect(s.current()).toEqual({ legs: [], lotMultiplier: 1, product: 'M' });
     }
   });
 
@@ -332,11 +419,11 @@ describe('StrategyStore', () => {
 
 describe('StrategyStore: MCX', () => {
   beforeEach(() => sessionStorage.clear());
-  it('All legs: Market leaves MCX legs as limit orders and counts them', () => {
+  it('All legs: Market sets MCX legs too, each with a protection %', () => {
     const s = make();
     s.toggle(contract(23000));
     s.toggle({ ...contract(5400), exch: 'MCX', token: 'MCX|1' });
-    expect(s.setPriceTypeAll('MKT')).toBe(1);
-    expect(s.current().legs.map((l) => l.priceType)).toEqual(['MKT', 'LMT']);
+    s.setPriceTypeAll('MKT');
+    expect(s.current().legs.map((l) => [l.priceType, l.protection])).toEqual([['MKT', 5], ['MKT', 5]]);
   });
 });

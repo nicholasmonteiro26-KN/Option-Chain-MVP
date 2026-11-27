@@ -8,16 +8,13 @@ const MAX_ITER = 100;
 const EPS_INTRINSIC = 1e-9;
 
 /**
- * Mid if the quote is valid, else LTP when traded today, else null (§2.5). While the market is closed (holiday,
- * weekend, after hours) there are no quotes and Kambala reports volume 0, so the last traded price (the last
- * session's) is used whatever today's volume.
+ * The price IV is worked out from: always the last traded price (§2.5), so IV does not shift when the market closes
+ * (decided 27 Nov 2026; the bid-ask mid used before differed by at most ~0.2 IV points near the money). While the
+ * market is open a contract must have traded today, else null (shown as a dash): an older last price would give a
+ * stale IV. While it is closed (holiday, weekend, after hours) Kambala reports volume 0, so the last session's price
+ * is used.
  */
-export function selectPrice(q: LegQuote, marketClosed = false): { price: number; source: 'MID' | 'LTP' } | null {
-  const { bid, ask } = q;
-  if (bid !== null && ask !== null && bid > 0 && ask > 0 && ask >= bid && q.bidQty > 0 && q.askQty > 0) {
-    const mid = (bid + ask) / 2;
-    if (ask - bid <= Math.max(5 * q.tickSize, 0.1 * mid)) return { price: mid, source: 'MID' };
-  }
+export function selectPrice(q: LegQuote, marketClosed = false): { price: number; source: 'LTP' } | null {
   if ((q.volume > 0 || marketClosed) && q.ltp !== null && q.ltp > 0) return { price: q.ltp, source: 'LTP' };
   return null;
 }

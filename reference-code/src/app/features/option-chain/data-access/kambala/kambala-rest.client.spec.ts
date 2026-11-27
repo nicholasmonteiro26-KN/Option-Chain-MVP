@@ -223,6 +223,25 @@ describe('KambalaRestClient', () => {
     expect(await p).toBe(1000);
   });
 
+  it('getBasketMargin is the basket alone: marginusedtrade (hedged) minus marginusedprev (already used on the account)', async () => {
+    // Live 19 Nov 2026: marginused and marginusedtrade include the account's existing margin; marginusedprev is it.
+    const p = client.getBasketMargin([leg('NIFTY25NOV26C22850', 65, 10, 'B')]);
+    http.expectOne(`${BASE}/GetBasketMargin`)
+      .flush({ stat: 'Ok', marginused: '756.25', marginusedtrade: '756.25', marginusedprev: '106' });
+    expect(await p).toBe(650.25);
+    // A spread: marginused is the plain sum of the legs; marginusedtrade is the hedged margin after the trade (live).
+    const s = client.getBasketMargin([leg('NIFTY25NOV26C25600', 65, 90.15, 'B'), leg('NIFTY25NOV26C25700', 65, 57.05, 'S')]);
+    http.expectOne(`${BASE}/GetBasketMargin`)
+      .flush({ stat: 'Ok', marginused: '170190.08', marginusedtrade: '35487.67', marginusedprev: '106.38' });
+    expect(await s).toBeCloseTo(35381.29, 2);
+    // A missing or blank marginusedprev counts as nothing used yet.
+    for (const prev of [undefined, '', 'n/a']) {
+      const q = client.getBasketMargin([leg('NIFTY25NOV26C22850', 65, 10, 'B')]);
+      http.expectOne(`${BASE}/GetBasketMargin`).flush({ stat: 'Ok', marginused: '500', ...(prev === undefined ? {} : { marginusedprev: prev }) });
+      expect(await q).toBe(500);
+    }
+  });
+
   it('placeOrder sends ret DAY and remarks OC-STRATEGY and resolves norenordno', async () => {
     const p = client.placeOrder(leg('NIFTY25NOV26C22850', 65, 10, 'B'));
     const req = http.expectOne(`${BASE}/PlaceOrder`);
@@ -242,6 +261,20 @@ describe('KambalaRestClient', () => {
       expect(err).toBeInstanceOf(KambalaError);
       expect((err as Error).message).toBe('Margin not available');
     }
+  });
+
+  it('placeOrder sends a protected market order as LMT with mkt_protection; GetBasketMargin leaves it out', async () => {
+    const mpp: OrderLeg = { ...leg('NIFTY25NOV26C22850', 65, 157.5, 'B'), mktProtection: 5 };
+    const p = client.placeOrder(mpp);
+    const req = http.expectOne(`${BASE}/PlaceOrder`);
+    expect(jDataOf(req.request.body)).toMatchObject({ prctyp: 'LMT', prc: '157.50', mkt_protection: '5' });
+    req.flush({ stat: 'Ok', norenordno: '1' });
+    await p;
+    const m = client.getBasketMargin([mpp]);
+    const mreq = http.expectOne(`${BASE}/GetBasketMargin`);
+    expect(Object.keys(jDataOf(mreq.request.body))).not.toContain('mkt_protection');
+    mreq.flush({ stat: 'Ok', marginused: '10' });
+    await m;
   });
 
   it('placeOrder sends a market order with prc "0"; GetBasketMargin keeps its price', async () => {
@@ -264,6 +297,24 @@ describe('KambalaRestClient', () => {
     const err = await p.catch((e: unknown) => e);
     expect(err).toBeInstanceOf(KambalaError);
     expect((err as Error).message).toBe('RMS: insufficient margin');
+  });
+
+  it('exchStatus posts uid only and returns the rows (Kambala answers with a bare array)', async () => {
+    const p = client.exchStatus();
+    const req = http.expectOne(`${BASE}/ExchStatus`);
+    expect(jDataOf(req.request.body)).toEqual({ uid: 'U1' });
+    req.flush([
+      { stat: 'Ok', exch: 'NFO', exchstat: 'CLOSED', exchtype: 'NORMAL', description: 'The regular segment has closed' },
+      { stat: 'Ok', exch: 'MCX', exchstat: 'OPEN', exchtype: 'NORMAL' },
+    ]);
+    expect(await p).toEqual([
+      { exch: 'NFO', exchstat: 'CLOSED', exchtype: 'NORMAL' },
+      { exch: 'MCX', exchstat: 'OPEN', exchtype: 'NORMAL' },
+    ]);
+    // Anything that is not a list of rows reads as no answer.
+    const q = client.exchStatus();
+    http.expectOne(`${BASE}/ExchStatus`).flush({ stat: 'Ok' });
+    expect(await q).toEqual([]);
   });
 
   it('getIndexList sends uid/exch and returns the values', async () => {

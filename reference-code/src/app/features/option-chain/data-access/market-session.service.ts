@@ -1,6 +1,9 @@
 import { computed, DestroyRef, inject, Injectable, InjectionToken, Signal, signal } from '@angular/core';
 import { CHAIN_FEED_CLOCK, CHAIN_FEED_SCHEDULER } from './chain-feed.facade';
+import type { ExchStatusRow } from './kambala/kambala.types';
 import { OptionChainStore } from './option-chain.store';
+
+export type { ExchStatusRow };
 
 /** IST is a fixed UTC+05:30 (no daylight saving). */
 const IST_OFFSET_MS = (5 * 60 + 30) * 60_000;
@@ -62,6 +65,19 @@ export const MARKET_SESSION_RULE = new InjectionToken<SessionRule>('MARKET_SESSI
   factory: () => isFoSessionOpen,
 });
 
+
+/**
+ * Where the live market status comes from (Kambala's ExchStatus), or null to use the hours rule alone. It catches
+ * weekday exchange holidays, which the hours rule cannot know.
+ */
+export const EXCH_STATUS_SOURCE = new InjectionToken<(() => Promise<ExchStatusRow[]>) | null>('EXCH_STATUS_SOURCE', {
+  providedIn: 'root',
+  factory: () => null,
+});
+/** ExchStatus is asked at most this often, and an answer counts for this long. */
+const STATUS_REFRESH_MS = 60_000;
+const STATUS_VALID_MS = 90_000;
+
 /**
  * Market open/closed for the selected underlying's options exchange, from the injected clock, re-evaluated every 30 s
  * on the injected scheduler. Drives the feed dot (green only while that market is open), Execute all, the one-pass
@@ -80,14 +96,31 @@ export class MarketSessionService {
   readonly nowMs: Signal<number> = this._now.asReadonly();
   /** The options exchange whose hours apply: the selected underlying's (NFO before one is chosen). */
   readonly exchange: Signal<string> = computed(() => this.store?.underlying()?.foExch ?? 'NFO');
-  /** True during that exchange's trading session. */
-  readonly isOpen: Signal<boolean> = computed(() => this.rule(this._now(), this.exchange()));
+  /**
+   * True during that exchange's trading session: inside its weekday hours and, when Kambala has answered in the last
+   * 90 s, its ExchStatus NORMAL row says OPEN (so a weekday holiday counts as closed).
+   */
+  readonly isOpen: Signal<boolean> = computed(() => {
+    const now = this._now();
+    const exch = this.exchange();
+    if (!this.rule(now, exch)) return false;
+    const st = this.status();
+    if (!st || now - st.at > STATUS_VALID_MS) return true;
+    return st.open.get(exch) ?? true;
+  });
 
+  private readonly source = inject(EXCH_STATUS_SOURCE);
+  /** The last ExchStatus answer: per segment, whether its NORMAL market is OPEN. */
+  private readonly status = signal<{ at: number; open: ReadonlyMap<string, boolean> } | null>(null);
+  private askedAt: number | null = null;
   private cancel: (() => void) | null = null;
+  private destroyed = false;
 
   constructor() {
     this.arm();
+    this.askKambala();
     inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
       this.cancel?.();
       this.cancel = null;
     });
@@ -96,6 +129,28 @@ export class MarketSessionService {
   /** Re-reads the clock now (it also happens every 30 s). */
   refresh(): void {
     this._now.set(this.clock());
+    this.askKambala();
+  }
+
+  /** Asks ExchStatus at most once a minute, and only inside the exchange's hours (outside them it is closed anyway). */
+  private askKambala(): void {
+    const now = this.clock();
+    if (!this.source || !this.rule(now, this.exchange())) return;
+    if (this.askedAt !== null && now - this.askedAt < STATUS_REFRESH_MS) return;
+    this.askedAt = now;
+    this.source().then(
+      (rows) => {
+        if (this.destroyed) return;
+        const open = new Map<string, boolean>();
+        for (const r of rows) {
+          // Cash segments also list AUCTION, ODD_LOT, BLOCK_DEAL… rows: only the NORMAL market matters.
+          if (r.exchtype && r.exchtype !== 'NORMAL') continue;
+          open.set(r.exch, String(r.exchstat).toUpperCase() === 'OPEN');
+        }
+        this.status.set({ at: this.clock(), open });
+      },
+      () => undefined, // no answer: the hours rule decides (and the next check asks again)
+    );
   }
 
   private arm(): void {

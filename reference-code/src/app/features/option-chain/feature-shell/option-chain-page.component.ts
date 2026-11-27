@@ -27,7 +27,7 @@ import { MockMarket } from '../data-access/testing/mock-market';
 import { toCsv } from '../export/csv-export';
 import { executeStrategy } from '../strategy/execute-strategy';
 import { StrategyMarginService } from '../strategy/strategy-margin.service';
-import { isOpenOrder, isSendable, LegContract, legQty, Product, StrategyLeg } from '../strategy/strategy.models';
+import { DEFAULT_PROTECTION, hasProtection, isOpenOrder, isSendable, LegContract, legQty, Product, StrategyLeg } from '../strategy/strategy.models';
 import { OrderTracker } from '../strategy/order-tracker.service';
 import { StrategyStore } from '../strategy/strategy.store';
 import {
@@ -81,10 +81,12 @@ export interface BasketLegPayload {
   side: 'B' | 'S';
   /** lots × lot multiplier × lot size */
   qty: number;
-  /** The limit price; 0 for a market order. */
+  /** The limit price; 0 for a market order (priced from the live price and `mktProtection` when it is placed). */
   price: number;
   priceType: 'LMT' | 'MKT';
   product: Product;
+  /** A market order's protection % (the platform sends it as a limit with market protection). */
+  mktProtection?: number;
 }
 
 /** Test hooks for the e2e suite (mock mode only). */
@@ -369,6 +371,10 @@ export class OptionChainPageComponent {
     // ---- Build your strategy ----
     this.margin.setLivePrices(this.store.legPrices);
     this.margin.setActive(this.strategyOpen); // margin is asked only while the pop-up shows
+
+    // After a reload the last run's results come back with the strategy: keep following orders that were still open.
+    const open = this.strategy.openOrders();
+    for (const key of new Set(open.map((o) => o.key))) this.tracker.track(key, open.filter((o) => o.key === key));
 
     // A limit leg with no price yet (picked before any tick, e.g. moved to another expiry) takes the first live price.
     effect(() => {
@@ -743,8 +749,7 @@ export class OptionChainPageComponent {
   /** "All legs: Limit / Market". BSE (BFO) legs stay limit orders on Market; the status line says so. */
   protected onPriceTypeAll(priceType: 'LMT' | 'MKT'): void {
     if (this.refusedWhilePlacing()) return;
-    const kept = this.strategy.setPriceTypeAll(priceType);
-    if (kept > 0) this.showStatus(`${kept === 1 ? '1 leg stays' : `${kept} legs stay`} at a limit price: market orders are not available on BFO or MCX.`);
+    this.strategy.setPriceTypeAll(priceType);
   }
 
   protected onSaveToBasket(): void {
@@ -874,6 +879,7 @@ export class OptionChainPageComponent {
     return s.legs.filter((l) => l.included).map((l) => ({
       exch: l.exch, token: splitFeedKey(l.token).rawToken, tsym: l.tsym, side: l.side, qty: legQty(l, s.lotMultiplier),
       price: l.priceType === 'MKT' ? 0 : l.price, priceType: l.priceType, product: s.product,
+      ...(hasProtection(l) ? { mktProtection: l.protection ?? DEFAULT_PROTECTION } : {}),
     }));
   }
 

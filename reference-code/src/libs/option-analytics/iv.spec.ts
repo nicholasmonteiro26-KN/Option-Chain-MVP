@@ -75,29 +75,29 @@ const quote = (o: Partial<LegQuote>): LegQuote => ({
   lastTickMs: 0, ...o,
 });
 
-describe('selectPrice', () => {
-  it('uses MID for a tight valid quote', () => {
-    const s = selectPrice(quote({}));
-    expect(s?.source).toBe('MID');
-    expect(Math.abs((s?.price ?? 0) - 100)).toBeLessThan(1e-9);
-  });
-  it('wide spread falls back to LTP with volume, else null', () => {
+describe('selectPrice (always the last traded price)', () => {
+  it('market open: the last traded price when the contract traded today, even with a tight bid-ask quote', () => {
+    expect(selectPrice(quote({ bid: 99, ask: 101.5, volume: 10 }))).toEqual({ price: 100, source: 'LTP' });
     expect(selectPrice(quote({ bid: 90, ask: 110, volume: 10 }))).toEqual({ price: 100, source: 'LTP' });
-    expect(selectPrice(quote({ bid: 90, ask: 110, volume: 0 }))).toBeNull();
   });
-  it('empty book and no volume is null', () => {
+  it('market open, no trade today: null (a dash), even with a good quote, since an older last price is stale', () => {
+    expect(selectPrice(quote({ volume: 0 }))).toBeNull();
     expect(selectPrice(quote({ bid: 0, ask: 0, volume: 0 }))).toBeNull();
   });
-  it('zero quantity invalidates mid', () => {
-    expect(selectPrice(quote({ bidQty: 0, volume: 5 }))?.source).toBe('LTP');
+  it('no last traded price: null', () => {
+    expect(selectPrice(quote({ volume: 5, ltp: 0 }))).toBeNull();
+    expect(selectPrice(quote({ volume: 5, ltp: null }))).toBeNull();
   });
-  it('market closed (holiday, weekend): the last traded price counts even with no trades today', () => {
+  it('market closed (holiday, weekend, after hours): the last session price counts with no trades today', () => {
     // A closed day: no quotes, Kambala reports volume 0, the LTP is the last session's.
     const closedDay = quote({ bid: 0, ask: 0, volume: 0 });
-    expect(selectPrice(closedDay)).toBeNull(); // market open: still needs a trade today
     expect(selectPrice(closedDay, true)).toEqual({ price: 100, source: 'LTP' });
     expect(selectPrice(quote({ bid: 0, ask: 0, volume: 0, ltp: 0 }), true)).toBeNull();
     expect(selectPrice(quote({ bid: 0, ask: 0, volume: 0, ltp: null }), true)).toBeNull();
+  });
+  it('the same price open (traded today) and closed: IV does not shift at the close', () => {
+    const q = quote({ bid: 95, ask: 103, volume: 10 });
+    expect(selectPrice(q)).toEqual(selectPrice({ ...q, bid: 0, ask: 0 }, true));
   });
 });
 

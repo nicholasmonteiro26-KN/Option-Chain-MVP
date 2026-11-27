@@ -1,9 +1,10 @@
 import { KambalaError, OrderLeg } from '../data-access/kambala/kambala.types';
 import { toOrderLeg } from './strategy-margin.service';
-import { BFO_MKT, isMarketBlocked, isSendable, LegResult, marketBlockedReason, Strategy } from './strategy.models';
+import { hasProtection, isSendable, LegResult, Strategy } from './strategy.models';
 
 const UNKNOWN_FAILURE = 'Could not place the order. Check the order book before retrying.';
-export { BFO_MKT };
+/** A market buy is priced off the live price (its protection limit); without one it is not sent (a stale price could fill far away). */
+export const NO_LIVE_PRICE = 'No live price for this market order yet. Try again in a moment.';
 
 /**
  * Places the included legs one at a time: buys first, then sells, each group in listed order. Stops at the first
@@ -34,10 +35,9 @@ export async function executeStrategy(
   for (const leg of ordered) {
     if (halted || cancelled()) {
       results.set(leg.id, { status: 'not-sent' });
-    } else if (isMarketBlocked(leg)) {
-      // BFO / MCX market orders need mkt_protection (not agreed yet): never sent as MKT.
+    } else if (hasProtection(leg) && !((live.get(leg.token) ?? 0) > 0)) {
       halted = true;
-      results.set(leg.id, { status: 'rejected', reason: marketBlockedReason(leg.exch)! });
+      results.set(leg.id, { status: 'rejected', reason: NO_LIVE_PRICE });
     } else {
       try {
         const orderNo: unknown = await place(toOrderLeg(leg, s, live.get(leg.token) ?? null, false));

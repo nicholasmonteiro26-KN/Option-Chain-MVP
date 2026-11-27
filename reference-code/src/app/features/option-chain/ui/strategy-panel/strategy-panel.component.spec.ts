@@ -98,7 +98,8 @@ describe('StrategyPanelComponent', () => {
     expect(row('leg-2')!.querySelector('.type')!.classList).toContain('pe');
     expect(text(r.querySelector('.lots output'))).toBe('1');
     expect(r.querySelector<HTMLInputElement>('input.px')!.value).toBe('69.90');
-    expect(text(r.querySelector('.live'))).toBe('Live 70.10');
+    expect(r.querySelector('.live')).toBeNull(); // no live price under the price box
+    expect(text(r)).not.toContain('70.10');
   });
 
   it('B/S, lots ± and the include box emit edit', () => {
@@ -209,7 +210,7 @@ describe('StrategyPanelComponent', () => {
     expect(items[0]).toMatch(/^BUY 22850 CE/); // sent first, though shown below a sell
   });
 
-  it('each leg has a Limit | Market switch; Market shows "At market" instead of a price; Market is off on BSE (BFO) legs', () => {
+  it('each leg has a Limit | Market switch; Market shows the protection % instead of a price; BSE legs can be Market', () => {
     const edit = spy(f.componentInstance.edit);
     const seg = byLabel<HTMLElement>(row('leg-1'), 'Order type, 22850 CE 10 Nov 2026');
     const [lim, mkt] = Array.from(seg.querySelectorAll('button'));
@@ -221,26 +222,96 @@ describe('StrategyPanelComponent', () => {
     mkt!.click();
     expect(edit).toHaveBeenLastCalledWith({ id: 'leg-1', edit: { priceType: 'MKT' } });
 
-    withLegs([{ ...LEGS[0]!, priceType: 'MKT' }, { ...LEGS[1]!, exch: 'BFO', token: 'BFO|2' }]);
+    withLegs([{ ...LEGS[0]!, side: 'B', priceType: 'MKT', protection: 5 }, { ...LEGS[1]!, exch: 'BFO', token: 'BFO|2' }]);
     const r1 = row('leg-1');
     expect(r1.querySelector('input.px')).toBeNull();
-    expect(text(r1.querySelector('.atmkt'))).toBe('At market');
+    expect(byLabel<HTMLInputElement>(r1, 'Market protection %, 22850 CE 10 Nov 2026').value).toBe('5');
+    expect(text(r1.querySelector('.prot'))).toContain('% protection');
     byLabel<HTMLElement>(r1, 'Order type, 22850 CE 10 Nov 2026').querySelector<HTMLButtonElement>('button')!.click();
     expect(edit).toHaveBeenLastCalledWith({ id: 'leg-1', edit: { priceType: 'LMT' } });
     const bfoMkt = byLabel<HTMLElement>(row('leg-2'), 'Order type, 22900 PE 10 Nov 2026').querySelectorAll('button')[1]!;
-    expect(bfoMkt.disabled).toBe(true);
-    expect(bfoMkt.getAttribute('title')).toBe('Market orders are not available on BFO. Use a limit price.');
-    expect(row('leg-2').querySelector('input.px')).not.toBeNull();
+    expect(bfoMkt.disabled).toBe(false);
+    expect(bfoMkt.getAttribute('title')).toContain('Buys get price protection; sells go at the market price');
+  });
+
+  it('the protection % of a market leg: − / + and typing emit edits; a bad value shows the rule and is not sent', () => {
+    const edit = spy(f.componentInstance.edit);
+    withLegs([{ ...LEGS[0]!, side: 'B', priceType: 'MKT', protection: 5 }]);
+    const r = row('leg-1');
+    byLabel<HTMLButtonElement>(r, 'Less protection, 22850 CE 10 Nov 2026').click();
+    expect(edit).toHaveBeenLastCalledWith({ id: 'leg-1', edit: { protection: 4 } });
+    byLabel<HTMLButtonElement>(r, 'More protection, 22850 CE 10 Nov 2026').click();
+    expect(edit).toHaveBeenLastCalledWith({ id: 'leg-1', edit: { protection: 6 } });
+    const input = byLabel<HTMLInputElement>(r, 'Market protection %, 22850 CE 10 Nov 2026');
+    input.value = '12';
+    input.dispatchEvent(new Event('change'));
+    expect(edit).toHaveBeenLastCalledWith({ id: 'leg-1', edit: { protection: 12 } });
+    edit.mockClear();
+    input.value = '0';
+    input.dispatchEvent(new Event('change'));
+    f.detectChanges();
+    expect(edit).not.toHaveBeenCalled();
+    expect(text(row('leg-1'))).toContain('Enter a whole number between 1 and 100');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    input.value = '7';
+    input.dispatchEvent(new Event('change'));
+    f.detectChanges();
+    expect(edit).toHaveBeenLastCalledWith({ id: 'leg-1', edit: { protection: 7 } });
+    expect(text(row('leg-1'))).not.toContain('Enter a whole number');
+  });
+
+  it('protection − is off at 1 and + is off at 100', () => {
+    withLegs([{ ...LEGS[0]!, side: 'B', priceType: 'MKT', protection: 1 }]);
+    expect(byLabel<HTMLButtonElement>(row('leg-1'), 'Less protection, 22850 CE 10 Nov 2026').disabled).toBe(true);
+    withLegs([{ ...LEGS[0]!, side: 'B', priceType: 'MKT', protection: 100 }]);
+    expect(byLabel<HTMLButtonElement>(row('leg-1'), 'More protection, 22850 CE 10 Nov 2026').disabled).toBe(true);
+  });
+
+  it('a market buy without a live price yet holds Execute all with "Waiting for a price"; a market sell needs none', () => {
+    withLegs([{ ...LEGS[0]!, side: 'B', priceType: 'MKT', protection: 5 }]);
+    expect(button('Execute all').disabled).toBe(false);
+    set('live', new Map());
+    expect(button('Execute all').disabled).toBe(true);
+    expect(text(el().querySelector('.act'))).toContain('Waiting for a price');
+    withLegs([{ ...LEGS[0]!, priceType: 'MKT', protection: 5 }]); // a sell: plain market order
+    expect(button('Execute all').disabled).toBe(false);
+  });
+
+  it("a market buy shows an (i) note (no price line under the box); a market sell shows 'At market price'", () => {
+    withLegs([{ ...LEGS[0]!, side: 'B', priceType: 'MKT', protection: 5 }, { ...LEGS[1]!, priceType: 'MKT', protection: 5 }]);
+    const buy = row('leg-1');
+    expect(text(buy)).not.toContain("Won't buy above"); // no price line under the box (the (i) note is enough)
+    const info = byLabel<HTMLButtonElement>(buy, 'About market protection, 22850 CE 10 Nov 2026');
+    expect(info.getAttribute('aria-describedby')).toBe('prot-tip');
+    const tip = el().querySelector('#prot-tip')!;
+    expect(tip.getAttribute('role')).toBe('tooltip');
+    expect(text(tip)).toContain('Price protection stops your buy order from filling more than this % above the live price');
+    expect(text(tip)).toContain('An additional temporary margin will be required for placing a market order for options buying');
+    const sell = row('leg-2');
+    expect(text(sell)).toContain('At market price');
+    expect(sell.querySelector('.prot')).toBeNull();
+    expect(sell.querySelector('.info-btn')).toBeNull();
+  });
+
+  it('a bad protection % on a sell leg (no box) does not hold Execute all', () => {
+    withLegs([{ ...LEGS[0]!, side: 'B', priceType: 'MKT', protection: 5 }]);
+    const input = byLabel<HTMLInputElement>(row('leg-1'), 'Market protection %, 22850 CE 10 Nov 2026');
+    input.value = '0';
+    input.dispatchEvent(new Event('change'));
+    f.detectChanges();
+    expect(button('Execute all').disabled).toBe(true);
+    withLegs([{ ...LEGS[0]!, side: 'S', priceType: 'MKT', protection: 5 }]); // flipped to a sell: no protection
+    expect(button('Execute all').disabled).toBe(false);
   });
 
   describe('MCX legs', () => {
     const mcx = (l: StrategyLeg): StrategyLeg => ({ ...l, exch: 'MCX', token: l.token.replace('NFO', 'MCX') });
 
-    it('Market is off with the reason; Execute all is off with "MCX orders are not available yet"; margin "to be confirmed"', () => {
+    it('Market is on (as on NFO / BFO); Execute all is off with "MCX orders are not available yet"; margin "to be confirmed"', () => {
       withLegs([mcx(LEGS[0]!), mcx(LEGS[2]!)]);
       const mkt = byLabel<HTMLElement>(row('leg-1'), 'Order type, 22850 CE 10 Nov 2026').querySelectorAll('button')[1]!;
-      expect(mkt.disabled).toBe(true);
-      expect(mkt.getAttribute('title')).toBe('Market orders are not available on MCX. Use a limit price.');
+      expect(mkt.disabled).toBe(false);
+      expect(mkt.getAttribute('title')).toContain('price protection');
       expect(button('Execute all').disabled).toBe(true);
       expect(text(el().querySelector('.act'))).toContain('MCX orders are not available yet');
       expect(text(el().querySelector('.sum'))).toContain('to be confirmed');
@@ -325,9 +396,12 @@ describe('StrategyPanelComponent', () => {
     button('More lot multiples').click();
     expect(mult).toHaveBeenLastCalledWith(2);
     expect(button('Intraday').getAttribute('aria-pressed')).toBe('true');
-    expect(button('Normal').getAttribute('aria-pressed')).toBe('false');
-    button('Normal').click();
+    expect(button('Overnight').getAttribute('aria-pressed')).toBe('false');
+    expect(text(el().querySelector('.act'))).not.toContain('Normal');
+    button('Overnight').click();
     expect(prod).toHaveBeenLastCalledWith('M');
+    button('Intraday').click();
+    expect(prod).toHaveBeenLastCalledWith('I');
     button('Save to basket').click();
     expect(save).toHaveBeenCalledTimes(1);
   });
@@ -335,7 +409,7 @@ describe('StrategyPanelComponent', () => {
   it('Execute all opens the confirm step: buys first, BUY / SELL, qty and a LIMIT ₹price or MARKET badge; "Place 3 orders"', () => {
     withStrategy({
       lotMultiplier: 2,
-      legs: [{ ...LEGS[0]!, priceType: 'MKT' }, LEGS[1]!, LEGS[2]!, leg({ id: 'leg-4', token: 'NFO|4', strike: 22800, type: 'PE', included: false })],
+      legs: [{ ...LEGS[0]!, priceType: 'MKT', protection: 5 }, LEGS[1]!, LEGS[2]!, leg({ id: 'leg-4', token: 'NFO|4', strike: 22800, type: 'PE', included: false })],
     });
     button('Execute all').click();
     f.detectChanges();
@@ -419,10 +493,10 @@ describe('StrategyPanelComponent', () => {
     expect(input.value).toBe('12.35');
   });
 
-  it('a BFO market leg blocks Execute all with the reason', () => {
-    withLegs([{ ...LEGS[0]!, exch: 'BFO', priceType: 'MKT' }]);
-    expect(button('Execute all').disabled).toBe(true);
-    expect(text(el().querySelector('.act'))).toContain('Market orders are not available on BFO');
+  it('a BFO market leg can be placed (it goes out as a protected limit)', () => {
+    withLegs([{ ...LEGS[0]!, exch: 'BFO', priceType: 'MKT', protection: 5 }]);
+    expect(button('Execute all').disabled).toBe(false);
+    expect(text(el().querySelector('.act'))).not.toContain('not available');
   });
 
   it('the lots cell shows the quantity on hover (lots × Lot× × lot size)', () => {

@@ -16,7 +16,8 @@ export interface ChainInput {
   foExch?: string;
 }
 export interface LegAnalytics {
-  token: string; iv: number | null; ivStatus: IvStatus; ivSource: 'MID' | 'LTP' | null; lowConfidence: boolean;
+  token: string; iv: number | null;
+  ivStatus: IvStatus; ivSource: 'LTP' | null; lowConfidence: boolean;
   delta: number | null; gamma: number | null; theta: number | null; vega: number | null; itmProb: number | null;
   oiChg: number; oiChgPct: number | null; sense: OiSense;
 }
@@ -31,7 +32,7 @@ export interface ChainAnalytics {
   legs: Record<string, LegAnalytics>; strikes: StrikeAnalytics[];
 }
 
-interface IvResult { iv: number | null; status: IvStatus; source: 'MID' | 'LTP' | null; lowConfidence: boolean }
+interface IvResult { iv: number | null; status: IvStatus; source: 'LTP' | null; lowConfidence: boolean }
 
 const EXPIRED_IV: IvResult = { iv: null, status: 'EXPIRED', source: null, lowConfidence: false };
 const NO_GREEKS = { delta: null, gamma: null, theta: null, vega: null, itmProb: null } as const;

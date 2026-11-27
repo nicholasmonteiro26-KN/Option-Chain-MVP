@@ -88,7 +88,10 @@ first), `strategy/*.spec.ts`, and the page spec's "Build your strategy" block (d
   expiring on or after it (else the last future).
 - Spot: `OptionChainStore.spotKey` is that future; `ChainFeedFacade.switchSpot` moves the subscription when the expiry
   changes and waits for its first price. Analytics use the future as the forward.
-- Strategy: `marketBlockedReason` (BFO, MCX) and `MCX_ORDERS_ENABLED` gate the pop-up and `executeStrategy`.
+- Strategy: `MCX_ORDERS_ENABLED` gates the pop-up and `executeStrategy` for MCX legs. Market legs work the same on
+  every exchange (buys protected limits, sells plain MKT).
+- Market legs: `protectedPrice` (`strategy/strategy.models.ts`) turns the live price and a market buy's protection % into
+  the limit price; `toOrderLeg` uses it for margin and orders, with `mktProtection` → PlaceOrder `mkt_protection`. A market sell goes as plain `MKT` (`hasProtection` is false).
 - Demo: `MockMarket` has CRUDEOIL, NATURALGAS, GOLD, SILVER with futures (`MCX|9000x0`…) and options.
 
 ## 4. Testing
@@ -106,7 +109,7 @@ keep the tables in `reference-code/README.md` in step when you add one.
 
 ## 6. Open items
 
-- MCX orders: off (`MCX_ORDERS_ENABLED`) until Kambala confirms MCX quantity units; MCX OI "(In Lacs)" scaling to
+- MCX orders: on since 19 Nov 2026 for a live check (`MCX_ORDERS_ENABLED`; provide false to turn off); MCX OI "(In Lacs)" scaling to
   check against live numbers.
 - Volume Chg %: needs previous-day volume, which Kambala's feed does not send (only EODChartData per contract).
-- Holidays and special sessions (INTEGRATION 11); BFO market orders (`mkt_protection`); freeze-quantity slicing.
+- Holidays and special sessions (INTEGRATION 11); confirming the protected market order fields with Kambala (S5); freeze-quantity slicing.

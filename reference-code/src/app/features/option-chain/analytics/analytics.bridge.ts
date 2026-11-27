@@ -185,7 +185,7 @@ export class AnalyticsBridge implements OnDestroy {
         // MCX: the spot is the expiry's future, which is also its forward.
         spot, futuresPrice: expiry.underlyingKey ? spot : null, strikes, expiryIso: expiry.iso, nowMs: this.clock(),
         prevForward: warm?.forward ?? null, prevIv, config: this.config,
-        // Closed (holiday, weekend, after hours): IV may use last traded prices, so the Greeks are not blank.
+        // Closed (holiday, weekend, after hours): IV may use the last session's traded prices, so the Greeks are not blank.
         marketClosed: !this.session.isOpen(),
         foExch: expiry.foExch,
       },

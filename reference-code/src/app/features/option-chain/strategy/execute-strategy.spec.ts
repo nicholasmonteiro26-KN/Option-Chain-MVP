@@ -1,5 +1,5 @@
 import { KambalaError, OrderLeg } from '../data-access/kambala/kambala.types';
-import { executeStrategy } from './execute-strategy';
+import { executeStrategy, NO_LIVE_PRICE } from './execute-strategy';
 import { LegResult, Strategy, StrategyLeg } from './strategy.models';
 
 const leg = (id: string, side: 'B' | 'S', over: Partial<StrategyLeg> = {}): StrategyLeg => ({
@@ -32,12 +32,20 @@ describe('executeStrategy', () => {
     expect(res.has('B1')).toBe(false);
   });
 
-  it('a BFO market order is never sent: rejected with a reason, the rest not-sent', async () => {
+  it('a BFO market order goes out as a protected limit order', async () => {
+    const sent: OrderLeg[] = [];
+    const s = strat([leg('B1', 'B', { exch: 'BFO', token: 'BFO|B1', priceType: 'MKT', protection: 5 })]);
+    const res = await executeStrategy(s, new Map([['BFO|B1', 200]]), async (o) => { sent.push(o); return 'n'; });
+    expect(sent[0]).toMatchObject({ exch: 'BFO', prctyp: 'LMT', prc: 210, mktProtection: 5 });
+    expect(res.get('B1')).toEqual({ status: 'placed', orderNo: 'n' });
+  });
+
+  it('a market leg with no live price is not sent: rejected with a reason, the rest not-sent', async () => {
     const sent: string[] = [];
-    const s = strat([leg('B1', 'B', { exch: 'BFO', priceType: 'MKT' }), leg('S1', 'S')]);
+    const s = strat([leg('B1', 'B', { priceType: 'MKT' }), leg('S1', 'S')]);
     const res = await executeStrategy(s, live, async (o) => { sent.push(o.tsym); return 'n'; });
     expect(sent).toEqual([]);
-    expect(res.get('B1')).toEqual({ status: 'rejected', reason: 'Market orders are not available on BFO. Use a limit price.' });
+    expect(res.get('B1')).toEqual({ status: 'rejected', reason: 'No live price for this market order yet. Try again in a moment.' });
     expect(res.get('S1')).toEqual({ status: 'not-sent' });
   });
 
@@ -97,17 +105,31 @@ describe('executeStrategy', () => {
     expect(res.size).toBe(1);
   });
 
-  it('MKT legs are sent with prctyp MKT and prc 0', async () => {
+  it('a market buy goes out as a limit at the live price + protection with mkt_protection; a market sell as plain MKT', async () => {
     const sent: OrderLeg[] = [];
-    const s = strat([leg('B1', 'B', { priceType: 'MKT', price: 55 })]);
-    await executeStrategy(s, new Map([['NFO|B1', 57]]), async (o) => {
+    const s = strat([leg('B1', 'B', { priceType: 'MKT', price: 55, protection: 5 }), leg('S1', 'S', { priceType: 'MKT', protection: 10 })]);
+    await executeStrategy(s, new Map([['NFO|B1', 150], ['NFO|S1', 80]]), async (o) => {
       sent.push(o);
       return 'x';
     });
-    expect(sent[0]!.prctyp).toBe('MKT');
-    expect(sent[0]!.prc).toBe(0);
-    expect(sent[0]!.qty).toBe(130);
-    expect(sent[0]!.prd).toBe('M');
+    expect(sent[0]).toMatchObject({ prctyp: 'LMT', prc: 157.5, mktProtection: 5, qty: 130, prd: 'M', trantype: 'B' });
+    expect(sent[1]).toMatchObject({ prctyp: 'MKT', prc: 0, trantype: 'S' });
+    expect(sent[1]!.mktProtection).toBeUndefined();
+  });
+
+  it('a market sell needs no live price (it goes at the market price); a market buy without one is not sent', async () => {
+    const sent: OrderLeg[] = [];
+    const res = await executeStrategy(strat([leg('S1', 'S', { priceType: 'MKT' })]), new Map(), async (o) => { sent.push(o); return 's'; });
+    expect(res.get('S1')).toEqual({ status: 'placed', orderNo: 's' });
+    expect(sent[0]).toMatchObject({ prctyp: 'MKT', prc: 0 });
+    const buy = await executeStrategy(strat([leg('B1', 'B', { priceType: 'MKT' })]), new Map(), async () => 'b');
+    expect(buy.get('B1')).toEqual({ status: 'rejected', reason: NO_LIVE_PRICE });
+  });
+
+  it('a limit leg carries no mkt_protection', async () => {
+    const sent: OrderLeg[] = [];
+    await executeStrategy(strat([leg('B1', 'B')]), live, async (o) => { sent.push(o); return 'x'; });
+    expect(sent[0]!.mktProtection).toBeUndefined();
   });
 
   it('onProgress is called after each leg with the results so far', async () => {
@@ -145,12 +167,16 @@ describe('executeStrategy: MCX', () => {
     expect([...res.values()]).toEqual([{ status: 'not-sent' }, { status: 'not-sent' }]);
   });
 
-  it('with MCX orders on, an MCX limit leg is sent; an MCX market leg is refused', async () => {
-    const sent: string[] = [];
-    const res = await executeStrategy(strat([mcx('B1', 'B')]), live, async (o) => { sent.push(o.tsym); return 'n'; },
-      undefined, undefined, true);
-    expect(sent).toEqual(['SYM-B1']);
-    const mkt = await executeStrategy(strat([mcx('B2', 'B', { priceType: 'MKT' })]), live, async () => 'n', undefined, undefined, true);
-    expect(mkt.get('B2')).toEqual({ status: 'rejected', reason: 'Market orders are not available on MCX. Use a limit price.' });
+  it('with MCX orders on, an MCX limit leg is sent; an MCX market buy goes out as a protected limit, a sell as MKT', async () => {
+    const sent: OrderLeg[] = [];
+    await executeStrategy(strat([mcx('B1', 'B')]), live, async (o) => { sent.push(o); return 'n'; }, undefined, undefined, true);
+    expect(sent.map((o) => o.tsym)).toEqual(['SYM-B1']);
+    const mkt = await executeStrategy(
+      strat([mcx('B2', 'B', { priceType: 'MKT', protection: 5 }), mcx('S2', 'S', { priceType: 'MKT', protection: 5 })]),
+      new Map([['MCX|B2', 200], ['MCX|S2', 200]]), async (o) => { sent.push(o); return 'm'; }, undefined, undefined, true,
+    );
+    expect(mkt.get('B2')).toEqual({ status: 'placed', orderNo: 'm' });
+    expect(sent[1]).toMatchObject({ exch: 'MCX', prctyp: 'LMT', prc: 210, mktProtection: 5, trantype: 'B' });
+    expect(sent[2]).toMatchObject({ exch: 'MCX', prctyp: 'MKT', prc: 0, trantype: 'S' });
   });
 });

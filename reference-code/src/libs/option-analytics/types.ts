@@ -13,6 +13,6 @@ export interface LegQuote {
 
 export interface StrikeQuotes { strike: number; ce: LegQuote | null; pe: LegQuote | null }
 
-export type ForwardSource = 'PARITY_MID' | 'FUTURES' | 'PARITY_LTP' | 'SPOT_CARRY';
+export type ForwardSource = 'FUTURES' | 'PARITY_LTP' | 'SPOT_CARRY';
 
 export type OiSense = 'LONG_BUILD_UP' | 'SHORT_BUILD_UP' | 'SHORT_COVERING' | 'LONG_UNWINDING' | 'NEUTRAL';

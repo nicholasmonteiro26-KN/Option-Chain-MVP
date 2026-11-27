@@ -7,7 +7,7 @@
       <span class="mu all-lbl" id="sp-all">All legs</span>
       <span class="seg" role="group" aria-labelledby="sp-all">
         <button type="button" [attr.aria-pressed]="allType() === 'LMT'" [disabled]="busy()" (click)="setTypeAll('LMT')">Limit</button>
-        <button type="button" [attr.aria-pressed]="allType() === 'MKT'" [disabled]="busy()" (click)="setTypeAll('MKT')">Market</button>
+        <button type="button" [attr.aria-pressed]="allType() === 'MKT'" [disabled]="busy()" [attr.title]="marketHint" (click)="setTypeAll('MKT')">Market</button>
       </span>
     }
     <button type="button" class="mu push" aria-label="Collapse strategy" title="Collapse" (click)="collapse.emit()">
@@ -45,7 +45,6 @@
             @for (leg of legs(); track leg.id) {
               @let name = contract(leg);
               @let picker = pickerFor()(leg);
-              @let live = liveOf(leg);
               <tr [class.off]="!leg.included" [attr.data-leg]="leg.id">
                 <td>
                   <input type="checkbox" [checked]="leg.included" [attr.aria-label]="'Include ' + name" (change)="editLeg(leg, { included: !leg.included })" />
@@ -85,20 +84,36 @@
                 <td>
                   <span class="seg" role="group" [attr.aria-label]="'Order type, ' + name">
                     <button type="button" [attr.aria-pressed]="leg.priceType === 'LMT'" (click)="setType(leg, 'LMT')">Limit</button>
-                    <!-- BSE (BFO) market orders are not available: Market is off there, with the reason on hover. -->
-                    <button type="button" [attr.aria-pressed]="leg.priceType === 'MKT'" [disabled]="marketBlockedReason(leg.exch) !== null"
-                      [attr.title]="marketBlockedReason(leg.exch)" (click)="setType(leg, 'MKT')">Market</button>
+                    <!-- Market goes out as a protected limit (the platform order window's flow), on every exchange. -->
+                    <button type="button" [attr.aria-pressed]="leg.priceType === 'MKT'" [attr.title]="marketHint"
+                      (click)="setType(leg, 'MKT')">Market</button>
                   </span>
                 </td>
                 <td>
                   @if (leg.priceType === 'LMT') {
                     <input class="bx px" type="number" min="0" step="0.05" inputmode="decimal" [attr.aria-label]="'Limit price, ' + name"
                       [value]="leg.price.toFixed(2)" (change)="setPrice(leg, $event)" />
+                  } @else if (hasProtection(leg)) {
+                    <!-- Market buy: market price protection, as on the platform order window. -->
+                    @let p = protectionOf(leg);
+                    @let bad = badProtection().has(leg.id);
+                    <span class="prot">
+                      <span class="step bx">
+                        <button type="button" [attr.aria-label]="'Less protection, ' + name" [disabled]="p <= 1" (click)="stepProtection(leg, -1)">−</button>
+                        <input type="number" min="1" max="100" step="1" inputmode="numeric" [attr.aria-label]="'Market protection %, ' + name"
+                          [attr.aria-invalid]="bad" [class.inv]="bad" [value]="p" (change)="setProtection(leg, $event)" />
+                        <button type="button" [attr.aria-label]="'More protection, ' + name" [disabled]="p >= 100" (click)="stepProtection(leg, 1)">+</button>
+                      </span>
+                      <span class="mu">% protection</span>
+                      <button type="button" class="info-btn" [attr.aria-label]="'About market protection, ' + name" aria-describedby="prot-tip"
+                        (mouseenter)="showTip($event)" (focus)="showTip($event)" (mouseleave)="hideTip()" (blur)="hideTip()">i</button>
+                    </span>
+                    @if (bad) {
+                      <span class="res bad">{{ protectionRule }}</span>
+                    }
                   } @else {
-                    <span class="atmkt">At market</span>
-                  }
-                  @if (live !== null) {
-                    <span class="live mu">Live {{ live }}</span>
+                    <!-- Market sell: a plain market order, no protection (as on the platform order window). -->
+                    <span class="mu mkt-sell">At market price</span>
                   }
                   @if (leg.result) {
                     <span [class]="'res ' + resultLine(leg.result).cls">{{ resultText(leg.result) }}</span>
@@ -148,8 +163,6 @@
           <span class="mu">Market closed</span>
         } @else if (mcxBlocked()) {
           <span class="mu">{{ mcxOff }}</span>
-        } @else if (blockedMarket(); as reason) {
-          <span class="mu">{{ reason }}</span>
         } @else if (waitingForPrice()) {
           <span class="mu">Waiting for a price</span>
         }
@@ -212,4 +225,6 @@
       </div>
     }
   }
+  <!-- The (i) note: a popover (top layer), so the scrolling legs table cannot clip it. -->
+  <div #tip id="prot-tip" class="tip" role="tooltip" popover="manual">{{ protectionTip }}</div>
 </section>

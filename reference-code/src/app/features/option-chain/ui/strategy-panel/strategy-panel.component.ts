@@ -1,11 +1,12 @@
 import {
-  afterRenderEffect, ChangeDetectionStrategy, Component, computed, ElementRef, input, linkedSignal, output, untracked,
+  afterRenderEffect, ChangeDetectionStrategy, Component, computed, ElementRef, input, linkedSignal, output, signal, untracked,
   viewChild,
 } from '@angular/core';
 import type { Expiry } from '../../data-access/models';
 import type { MarginState } from '../../strategy/strategy-margin.service';
 import {
-  buysFirst, isMarketBlocked, isOpenOrder, MCX_ORDERS_OFF, marketBlockedReason, isRetryable, isSendable, legQty, netPremium, resultText, roundToTick,
+  buysFirst, DEFAULT_PROTECTION, hasProtection, isOpenOrder, MCX_ORDERS_OFF, isRetryable, isSendable, legQty, netPremium,
+  protectedPrice, resultText, roundToTick, validProtection,
 } from '../../strategy/strategy.models';
 import type { LegEdit, LegResult, Product, Strategy, StrategyLeg } from '../../strategy/strategy.models';
 import { formatExpiryDate } from '../expiry-strip/expiry-strip.component';
@@ -26,7 +27,15 @@ function contract(leg: StrategyLeg): string {
   return `${leg.strike} ${leg.type} ${formatExpiryDate(leg.expiryIso)}`;
 }
 
-const PRODUCT_LABEL: Record<Product, string> = { I: 'Intraday', M: 'Normal' };
+/** The platform's names: Intraday (MIS) and Overnight (NRML). */
+const PRODUCT_LABEL: Record<Product, string> = { I: 'Intraday', M: 'Overnight' };
+
+/** Market orders are sent the way the platform order window sends them: buys with market price protection, sells plain. */
+const MARKET_HINT = 'Market order: fills at the best available price. Buys get price protection; sells go at the market price.';
+/** The (i) next to a market buy's protection box (wording of the platform order window's margin note). */
+export const PROTECTION_TIP = 'Market orders fill at the best price available. Price protection stops your buy order from filling more than '
+  + 'this % above the live price. An additional temporary margin will be required for placing a market order for options buying.';
+const PROTECTION_RULE = 'Enter a whole number between 1 and 100';
 
 function resultKey(id: string, r: LegResult): string {
   return `${id}|${r.status}|${r.status === 'placed' ? r.orderNo : r.status === 'rejected' ? r.reason : ''}`;
@@ -117,6 +126,12 @@ export class StrategyPanelComponent {
   protected readonly formatExpiryDate = formatExpiryDate;
   protected readonly productLabel = PRODUCT_LABEL;
   protected readonly products: Product[] = ['I', 'M'];
+  protected readonly marketHint = MARKET_HINT;
+  protected readonly protectionTip = PROTECTION_TIP;
+  protected readonly hasProtection = hasProtection;
+  protected readonly protectionRule = PROTECTION_RULE;
+  /** Legs whose typed protection % broke the rule (shown under the box until a valid value is entered). */
+  protected readonly badProtection = signal<ReadonlySet<string>>(new Set());
 
   /**
    * One key per run result (leg, status, order no. or reason). Order tracking (Open → Filled) keeps the key, so a
@@ -180,25 +195,27 @@ export class StrategyPanelComponent {
   protected readonly retryCount = computed(() => this.legs().filter(isRetryable).length);
   /** The run in one line: all filled, waiting, incomplete position, or nothing went through. */
   protected readonly summary = computed(() => runSummary(this.withResult()));
-  /** An included limit leg has no price yet (e.g. just moved to another expiry, before its first tick). */
-  protected readonly waitingForPrice = computed(() => this.included().some((l) => l.priceType === 'LMT' && l.price <= 0));
-  /** Why an included market leg can't be sent (BFO / MCX), or null. */
-  protected readonly blockedMarket = computed(() => {
-    const leg = this.included().find(isMarketBlocked);
-    return leg ? marketBlockedReason(leg.exch) : null;
+  /**
+   * An included leg has no price yet: a limit leg without a price (e.g. just moved to another expiry, before its first
+   * tick), or a market buy without a live price (its protection limit is worked out from it). A market sell needs none.
+   */
+  protected readonly waitingForPrice = computed(() => {
+    const live = this.live();
+    return this.included().some((l) => (l.priceType === 'LMT' ? l.price <= 0 : hasProtection(l) && !((live.get(l.token) ?? 0) > 0)));
   });
   /** An included MCX leg while MCX orders are off: Execute all is off, the margin is to be confirmed. */
   protected readonly mcxBlocked = computed(() => !this.mcxOrders() && this.included().some((l) => l.exch === 'MCX'));
   protected readonly mcxOff = MCX_ORDERS_OFF;
-  protected readonly marketBlockedReason = marketBlockedReason;
   protected readonly resultText = resultText;
   /** Gates both Execute all and Place. */
   protected readonly cannotPlace = computed(
-    () => this.busy() || !this.marketOpen() || this.included().length === 0 || this.waitingForPrice() || this.blockedMarket() !== null || this.mcxBlocked(),
+    () => this.busy() || !this.marketOpen() || this.included().length === 0 || this.waitingForPrice()
+      || this.mcxBlocked() || this.included().some((l) => hasProtection(l) && this.badProtection().has(l.id)),
   );
 
   private readonly panel = viewChild.required<ElementRef<HTMLElement>>('panel');
   private readonly execBtn = viewChild<ElementRef<HTMLElement>>('execBtn');
+  private readonly tip = viewChild<ElementRef<HTMLElement>>('tip');
   private readonly placeBtn = viewChild<ElementRef<HTMLElement>>('placeBtn');
   private readonly confirmBack = viewChild<ElementRef<HTMLElement>>('confirmBack');
   private readonly resultList = viewChild<ElementRef<HTMLElement>>('resultList');
@@ -247,9 +264,71 @@ export class StrategyPanelComponent {
     }
   }
 
-  /** Confirm-step badge: "LIMIT ₹152.30" or "MARKET". */
+  /**
+   * Confirm-step badge: "LIMIT ₹152.30", "MARKET · won't buy above ₹157.60 (5% protection)" for a market buy
+   * ("MARKET · 5% protection" before its first live price), or "MARKET" for a market sell.
+   */
   protected orderTypeText(leg: StrategyLeg): string {
-    return leg.priceType === 'MKT' ? 'MARKET' : `LIMIT ₹${leg.price.toFixed(2)}`;
+    if (leg.priceType !== 'MKT') return `LIMIT ₹${leg.price.toFixed(2)}`;
+    if (!hasProtection(leg)) return 'MARKET';
+    const p = this.protectionOf(leg);
+    const px = this.capPrice(leg);
+    return px > 0 ? `MARKET · won't buy above ₹${px.toFixed(2)} (${p}% protection)` : `MARKET · ${p}% protection`;
+  }
+
+  /** Shows the (i) note above its button (below when there is no room), kept inside the window. */
+  protected showTip(e: Event): void {
+    const tip = this.tip()?.nativeElement;
+    const btn = e.currentTarget;
+    if (!tip || !(btn instanceof HTMLElement) || typeof tip.showPopover !== 'function') return;
+    if (!tip.matches(':popover-open')) tip.showPopover();
+    const r = btn.getBoundingClientRect();
+    const t = tip.getBoundingClientRect();
+    const left = Math.min(Math.max(8, r.right + 8 - t.width), window.innerWidth - t.width - 8);
+    const above = r.top - 6 - t.height;
+    tip.style.left = `${left}px`;
+    tip.style.top = `${above >= 8 ? above : r.bottom + 6}px`;
+  }
+
+  protected hideTip(): void {
+    const tip = this.tip()?.nativeElement;
+    if (tip && typeof tip.hidePopover === 'function' && tip.matches(':popover-open')) tip.hidePopover();
+  }
+
+  /** The highest price a market buy can fill at: the live price + its protection %, up to the tick (0 without one). */
+  private capPrice(leg: StrategyLeg): number {
+    return protectedPrice('B', this.live().get(leg.token) ?? 0, this.protectionOf(leg), leg.tickSize);
+  }
+
+  protected protectionOf(leg: StrategyLeg): number {
+    return leg.protection ?? DEFAULT_PROTECTION;
+  }
+
+  /** − / + on the protection box. */
+  protected stepProtection(leg: StrategyLeg, by: number): void {
+    const next = this.protectionOf(leg) + by;
+    if (!validProtection(next)) return;
+    this.markProtection(leg.id, true);
+    this.editLeg(leg, { protection: next });
+  }
+
+  /** A typed protection %: a whole number from 1 to 100, else the rule is shown and nothing is sent. */
+  protected setProtection(leg: StrategyLeg, e: Event): void {
+    if (this.busy()) return;
+    const raw = (e.target as HTMLInputElement).value.trim();
+    const n = Number(raw);
+    const ok = /^\d+$/.test(raw) && validProtection(n);
+    this.markProtection(leg.id, ok);
+    if (ok) this.editLeg(leg, { protection: n });
+  }
+
+  private markProtection(id: string, ok: boolean): void {
+    const cur = this.badProtection();
+    if (ok === !cur.has(id)) return;
+    const next = new Set(cur);
+    if (ok) next.delete(id);
+    else next.add(id);
+    this.badProtection.set(next);
   }
 
   protected setType(leg: StrategyLeg, priceType: 'LMT' | 'MKT'): void {
@@ -279,11 +358,6 @@ export class StrategyPanelComponent {
   /** Lots cell hover: "2 lots × 65 = 130" (lots × Lot ×, times the lot size). */
   protected lotsTitle(leg: StrategyLeg): string {
     return `${this.plural(leg.lots * this.strategy().lotMultiplier, 'lot')} × ${leg.lotSize} = ${this.qty(leg)}`;
-  }
-
-  protected liveOf(leg: StrategyLeg): string | null {
-    const px = this.live().get(leg.token);
-    return px === undefined ? null : px.toFixed(2);
   }
 
   protected expiryOptions(leg: StrategyLeg): string[] {
