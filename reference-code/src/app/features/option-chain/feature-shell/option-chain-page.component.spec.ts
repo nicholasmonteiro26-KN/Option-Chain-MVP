@@ -1238,7 +1238,7 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     expect(document.activeElement).toBe(q(ctx, 'oc-chain-table .tbl-wrap'));
   });
 
-  it('a rejected leg shows its reason', async () => {
+  it('no reply when placing (timeout): the leg shows Not confirmed, and Retry is not offered for it', async () => {
     const ctx = await setup({});
     callBoxes(ctx)[3]!.click();
     await ctx.stable();
@@ -1248,12 +1248,11 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     await ctx.stable();
     button(ctx, 'Place 1 order').click();
     await ctx.stable();
-    expect(text(q(ctx, 'oc-strategy-panel .results li'))).toContain(
-      'Rejected B',
-    );
-    expect(text(q(ctx, 'oc-strategy-panel .results li'))).toContain(
-      'Could not place the order. Check the order book before retrying.',
-    );
+    expect(text(q(ctx, 'oc-strategy-panel .results li'))).toContain('Not confirmed B');
+    expect(text(q(ctx, 'oc-strategy-panel .results li'))).toContain('Check the order book');
+    // No reply: the order may exist, so it is never offered for a resend.
+    expect(button(ctx, 'Retry failed legs')).toBeFalsy();
+    expect(text(q(ctx, '[data-testid="run-summary"]'))).toContain('Check the order book');
   });
 
   it('Execute all is off while the market is closed', async () => {

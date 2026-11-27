@@ -60,6 +60,7 @@ function withParsedResult(raw: unknown): { result?: LegResult } {
   const r = raw as Record<string, unknown>;
   if (r['status'] === 'not-sent') return { result: { status: 'not-sent' } };
   if (r['status'] === 'rejected') return isStr(r['reason']) ? { result: { status: 'rejected', reason: r['reason'] } } : {};
+  if (r['status'] === 'unconfirmed') return isStr(r['reason']) ? { result: { status: 'unconfirmed', reason: r['reason'] } } : {};
   if (r['status'] !== 'placed' || !isStr(r['orderNo'])) return {};
   if (r['order'] === undefined) return { result: { status: 'placed', orderNo: r['orderNo'] } };
   const order = parseOrder(r['order']);
@@ -230,7 +231,8 @@ export class StrategyStore {
       const legs = s.legs.map((l) => {
         const result = results.get(l.id);
         if (!result) return l;
-        return result.status === 'placed' ? { ...l, result, included: false } : { ...l, result };
+        // Placed or unconfirmed (it may exist): taken out, so Execute all never sends it again.
+        return result.status === 'placed' || result.status === 'unconfirmed' ? { ...l, result, included: false } : { ...l, result };
       });
       return { ...by, [key]: { ...s, legs } };
     });

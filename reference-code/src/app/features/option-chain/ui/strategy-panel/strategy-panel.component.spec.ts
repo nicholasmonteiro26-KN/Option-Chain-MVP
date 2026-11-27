@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Expiry } from '../../data-access/models';
 import type { MarginState } from '../../strategy/strategy-margin.service';
 import type { Strategy, StrategyLeg } from '../../strategy/strategy.models';
-import { StrategyPanelComponent } from './strategy-panel.component';
+import { runSummary, StrategyPanelComponent } from './strategy-panel.component';
 
 const EXPIRIES: Expiry[] = [
   { iso: '2026-11-10', exd: '10-NOV-2026', sampleTsym: 'NIFTY10NOV26C22850', foExch: 'NFO' },
@@ -649,5 +649,17 @@ describe('StrategyPanelComponent', () => {
     button('Execute all').click();
     f.detectChanges();
     check();
+  });
+});
+
+describe('runSummary with an unconfirmed leg', () => {
+  it('says to check the order book first, never "No order went through" (that order may exist)', () => {
+    const filled = leg({ id: 'a', token: 'NFO|a', strike: 22850, type: 'CE', result: { status: 'placed', orderNo: '1', order: { phase: 'filled', qty: 65, filledQty: 65, avgPrice: 10 } } });
+    const unconfirmed = leg({ id: 'b', token: 'NFO|b', strike: 22900, type: 'PE', result: { status: 'unconfirmed', reason: 'No reply' } });
+    for (const legs of [[unconfirmed], [filled, unconfirmed]]) {
+      const s = runSummary(legs);
+      expect(s.tone).toBe('bad');
+      expect(s.text).toBe('An order got no reply and may have gone through. Check the order book before placing anything again.');
+    }
   });
 });

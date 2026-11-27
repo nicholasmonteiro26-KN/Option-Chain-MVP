@@ -2,7 +2,11 @@ import { KambalaError, OrderLeg } from '../data-access/kambala/kambala.types';
 import { toOrderLeg } from './strategy-margin.service';
 import { hasProtection, isSendable, LegResult, Strategy } from './strategy.models';
 
-const UNKNOWN_FAILURE = 'Could not place the order. Check the order book before retrying.';
+/**
+ * No reply from Kambala (network error, timeout): the order may have reached the exchange, so the leg is not offered
+ * for a resend (that could double the position). The trader checks the order book and ticks it back on if needed.
+ */
+export const UNCONFIRMED = 'No reply from the server, so this order may have gone through. Check the order book before placing it again.';
 /** A market buy is priced off the live price (its protection limit); without one it is not sent (a stale price could fill far away). */
 export const NO_LIVE_PRICE = 'No live price for this market order yet. Try again in a moment.';
 
@@ -44,7 +48,7 @@ export async function executeStrategy(
         results.set(leg.id, { status: 'placed', orderNo: typeof orderNo === 'string' ? orderNo : '' });
       } catch (e) {
         halted = true;
-        results.set(leg.id, { status: 'rejected', reason: e instanceof KambalaError ? e.message : UNKNOWN_FAILURE });
+        results.set(leg.id, e instanceof KambalaError ? { status: 'rejected', reason: e.message } : { status: 'unconfirmed', reason: UNCONFIRMED });
       }
     }
     onProgress?.(new Map(results));

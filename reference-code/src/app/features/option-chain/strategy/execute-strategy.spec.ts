@@ -1,5 +1,5 @@
 import { KambalaError, OrderLeg } from '../data-access/kambala/kambala.types';
-import { executeStrategy, NO_LIVE_PRICE } from './execute-strategy';
+import { executeStrategy, NO_LIVE_PRICE, UNCONFIRMED } from './execute-strategy';
 import { LegResult, Strategy, StrategyLeg } from './strategy.models';
 
 const leg = (id: string, side: 'B' | 'S', over: Partial<StrategyLeg> = {}): StrategyLeg => ({
@@ -83,14 +83,18 @@ describe('executeStrategy', () => {
     expect(place.calls).toBe(2);
   });
 
-  it('uses a safe reason for a thrown non-Kambala error', async () => {
-    const res = await executeStrategy(strat([leg('B1', 'B')]), live, async () => {
+  it('no reply (network error, timeout): the leg is "unconfirmed" with a safe reason, and the run stops', async () => {
+    const res = await executeStrategy(strat([leg('B1', 'B'), leg('S1', 'S')]), live, async () => {
       throw new Error('secret token abc');
     });
-    expect(res.get('B1')).toEqual({
-      status: 'rejected',
-      reason: 'Could not place the order. Check the order book before retrying.',
-    });
+    expect(res.get('B1')).toEqual({ status: 'unconfirmed', reason: UNCONFIRMED });
+    expect(UNCONFIRMED).toContain('may have gone through');
+    expect(res.get('S1')).toEqual({ status: 'not-sent' });
+  });
+
+  it('a Kambala rejection (a definite answer) is still "rejected"', async () => {
+    const res = await executeStrategy(strat([leg('B1', 'B')]), live, async () => { throw new KambalaError('RMS: margin'); });
+    expect(res.get('B1')).toEqual({ status: 'rejected', reason: 'RMS: margin' });
   });
 
   it('excluded legs are not placed and get no result', async () => {

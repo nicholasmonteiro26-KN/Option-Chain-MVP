@@ -61,6 +61,8 @@ this file before changing anything; read `docs/developer-guide.md` for recipes a
   `feedCache` of merged ticks. Don't remove it.
 - **Market hours** live in one place: `isFoSessionOpen(nowMs, exch)` in `data-access/market-session.service.ts`
   (NFO/BFO 09:15–15:40 IST, MCX 09:00–23:30 or 23:55 in US summer). Don't show closing times in the UI.
+- **No reply is not "rejected".** A leg whose PlaceOrder got no answer (network error, timeout) is `unconfirmed`: the
+  order may exist, so it is never resent automatically (`isRetryable` / `isSendable`). Don't change that.
 - **"Placed" is not "filled".** `executeStrategy` only places; `OrderTracker` follows each order to a final state.
   Never auto-cancel or square off for the user.
 - **Market buys are protected limits; market sells are plain MKT.** As on the platform's order window (confirmed by

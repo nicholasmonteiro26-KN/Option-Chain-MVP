@@ -30,6 +30,8 @@ export function toOrderState(row: { status?: string; qty?: string; fillshares?: 
 export type LegResult =
   | { status: 'placed'; orderNo: string; order?: OrderState }
   | { status: 'rejected'; reason: string }
+  /** No reply when placing (network error, timeout): the order may exist. Never resent automatically. */
+  | { status: 'unconfirmed'; reason: string }
   | { status: 'not-sent' };
 
 /** A contract as offered by the chain or a picker. */
@@ -99,7 +101,7 @@ export const MCX_ORDERS_OFF = 'MCX orders are not available yet';
  */
 export function isRetryable(leg: Pick<StrategyLeg, 'result'>): boolean {
   const r = leg.result;
-  if (!r) return false;
+  if (!r || r.status === 'unconfirmed') return false; // it may exist: resending could double the position
   if (r.status !== 'placed') return true;
   const o = r.order;
   return !!o && (o.phase === 'rejected' || (o.phase === 'cancelled' && o.filledQty === 0));
@@ -111,9 +113,9 @@ export function isOpenOrder(leg: Pick<StrategyLeg, 'result'>): boolean {
   return r?.status === 'placed' && !!r.orderNo && (!r.order || r.order.phase === 'open' || r.order.phase === 'partial');
 }
 
-/** Execute all may send this leg: included and not already placed (a placed leg is never sent again). */
+/** Execute all may send this leg: included and not already placed or unconfirmed (neither is ever sent again). */
 export function isSendable(leg: Pick<StrategyLeg, 'included' | 'result'>): boolean {
-  return leg.included && leg.result?.status !== 'placed';
+  return leg.included && leg.result?.status !== 'placed' && leg.result?.status !== 'unconfirmed';
 }
 
 /** `price` rounded to the nearest multiple of `tick` (Kambala rejects off-tick limit prices). */
@@ -141,6 +143,7 @@ export function resultText(r: LegResult): string {
       }
     }
     case 'rejected': return `Rejected: ${r.reason}`;
+    case 'unconfirmed': return `Not confirmed: ${r.reason}`;
     default: return 'Not sent';
   }
 }

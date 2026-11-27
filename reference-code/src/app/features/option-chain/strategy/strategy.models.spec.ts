@@ -1,4 +1,18 @@
-import { DEFAULT_PROTECTION, protectedPrice, readProtection, validProtection } from './strategy.models';
+import {
+  DEFAULT_PROTECTION, isRetryable, isSendable, protectedPrice, readProtection, resultText, validProtection,
+} from './strategy.models';
+
+describe('an unconfirmed leg (no reply when placing: the order may exist)', () => {
+  const unconfirmed = { status: 'unconfirmed' as const, reason: 'No reply' };
+  it('is never sent again by Retry failed legs or Execute all', () => {
+    expect(isRetryable({ result: unconfirmed })).toBe(false);
+    expect(isSendable({ included: true, result: unconfirmed })).toBe(false);
+    expect(isRetryable({ result: { status: 'rejected', reason: 'RMS' } })).toBe(true); // a definite rejection still is
+  });
+  it('reads "Not confirmed: <reason>"', () => {
+    expect(resultText(unconfirmed)).toBe('Not confirmed: No reply');
+  });
+});
 
 describe('protectedPrice (market orders go out as limit orders with market protection)', () => {
   it('a buy: LTP × (1 + p%), rounded up to the tick', () => {

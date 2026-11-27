@@ -38,7 +38,7 @@ export const PROTECTION_TIP = 'Market orders fill at the best price available. P
 const PROTECTION_RULE = 'Enter a whole number between 1 and 100';
 
 function resultKey(id: string, r: LegResult): string {
-  return `${id}|${r.status}|${r.status === 'placed' ? r.orderNo : r.status === 'rejected' ? r.reason : ''}`;
+  return `${id}|${r.status}|${r.status === 'placed' ? r.orderNo : r.status === 'rejected' || r.status === 'unconfirmed' ? r.reason : ''}`;
 }
 
 export type SummaryTone = 'ok' | 'wait' | 'warn' | 'bad';
@@ -52,9 +52,11 @@ export function runSummary(legs: readonly StrategyLeg[]): { tone: SummaryTone; t
   let open = 0;
   let failed = 0;
   let unknown = 0;
+  let unconfirmed = 0;
   for (const l of legs) {
     const r = l.result;
     if (!r) continue;
+    if (r.status === 'unconfirmed') unconfirmed++;
     if (r.status !== 'placed') failed++;
     else if (!r.orderNo) unknown++;
     else if (!r.order || r.order.phase === 'open' || r.order.phase === 'partial') open++;
@@ -64,6 +66,10 @@ export function runSummary(legs: readonly StrategyLeg[]): { tone: SummaryTone; t
   const total = filled + open + failed + unknown;
   const legsWord = (n: number): string => `${n} leg${n === 1 ? '' : 's'}`;
   if (total === 0) return { tone: 'wait', text: '' };
+  // Comes first: "No order went through" would be wrong when an order may exist.
+  if (unconfirmed > 0) {
+    return { tone: 'bad', text: 'An order got no reply and may have gone through. Check the order book before placing anything again.' };
+  }
   if (failed === total) return { tone: 'bad', text: 'No order went through. Retry the failed legs or go back to edit them.' };
   if (failed > 0) {
     return {
@@ -260,6 +266,7 @@ export class StrategyPanelComponent {
         }
       }
       case 'rejected': return { label: 'Rejected', cls: 'bad', detail: r.reason };
+      case 'unconfirmed': return { label: 'Not confirmed', cls: 'bad', detail: r.reason };
       default: return { label: 'Not sent', cls: 'skip mu', detail: null };
     }
   }

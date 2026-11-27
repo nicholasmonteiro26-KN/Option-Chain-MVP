@@ -119,6 +119,26 @@ describe('StrategyStore', () => {
     expect(s.current().legs[1]).toMatchObject({ included: true, result: { status: 'rejected', reason: 'RMS' } });
   });
 
+  it('an unconfirmed leg is taken out (included: false), survives a reload, is not retried; ticking it back clears it', () => {
+    const s = make();
+    s.setUnderlying('NSE|26000');
+    s.toggle(contract(23000));
+    s.toggle(contract(23100));
+    const [a, b] = s.current().legs.map((l) => l.id);
+    const unconfirmed = { status: 'unconfirmed' as const, reason: 'No reply' };
+    s.setResults(new Map<string, LegResult>([[a!, unconfirmed], [b!, { status: 'not-sent' }]]));
+    expect(s.current().legs[0]).toMatchObject({ included: false, result: unconfirmed });
+    flush();
+    const s2 = make();
+    s2.setUnderlying('NSE|26000');
+    expect(s2.current().legs[0]).toMatchObject({ included: false, result: unconfirmed });
+    expect(s2.retryFailed()).toBe(1); // only the not-sent leg
+    expect(s2.current().legs[0]).toMatchObject({ included: false, result: unconfirmed });
+    s2.update(a!, { included: true }); // the trader checked the order book and puts it back
+    expect(s2.current().legs[0]!.result).toBeUndefined();
+    expect(s2.current().legs[0]!.included).toBe(true);
+  });
+
   it('a limit price is rounded to the contract tick size (0.05 when unknown)', () => {
     const s = make();
     s.toggle(contract(23000));
