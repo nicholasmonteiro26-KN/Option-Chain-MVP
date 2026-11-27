@@ -213,13 +213,24 @@ describe('StrategyMarginService', () => {
     expect(calls.length).toBe(3);
   });
 
+  it('changing the protection % re-requests', () => {
+    store.toggle(contract('NFO|1', 'A'));
+    store.update(firstId(), { priceType: 'MKT' });
+    TestBed.tick();
+    advance();
+    store.update(firstId(), { protection: 9 });
+    TestBed.tick();
+    advance();
+    expect(calls.length).toBe(2);
+  });
+
   it('MKT legs are sent at the live price', () => {
     store.toggle(contract('NFO|1', 'A'));
     store.update(firstId(), { priceType: 'MKT' });
     live.set(new Map([['NFO|1', 88.5]]));
     TestBed.tick();
     advance();
-    expect(call(0).legs[0]).toMatchObject({ prctyp: 'MKT', prc: 88.5 });
+    expect(call(0).legs[0]).toMatchObject({ prctyp: 'LMT', prc: 92.95, mktProtection: 5 });
   });
 });
 
@@ -237,9 +248,28 @@ describe('toOrderLeg', () => {
     expect(toOrderLeg(leg, s({ product: 'I' }), null, false).prd).toBe('I');
   });
 
-  it('MKT → live price for margin, 0 for orders', () => {
-    const mkt = { ...leg, priceType: 'MKT' as const };
-    expect(toOrderLeg(mkt, s(), 21.5, true)).toMatchObject({ prctyp: 'MKT', prc: 21.5 });
-    expect(toOrderLeg(mkt, s(), 21.5, false)).toMatchObject({ prctyp: 'MKT', prc: 0 });
+  it('MKT buy → a protected limit at the live price + p% (same for margin and orders); default protection 5', () => {
+    const mkt = { ...leg, side: 'B' as const, priceType: 'MKT' as const, protection: 10 };
+    expect(toOrderLeg(mkt, s(), 21.5, true)).toMatchObject({ prctyp: 'LMT', prc: 23.65, mktProtection: 10 });
+    expect(toOrderLeg(mkt, s(), 21.5, false)).toMatchObject({ prctyp: 'LMT', prc: 23.65, mktProtection: 10 });
+    const noP = { ...leg, side: 'B' as const, priceType: 'MKT' as const };
+    expect(toOrderLeg(noP, s(), 100, false)).toMatchObject({ prc: 105, mktProtection: 5 });
+  });
+
+  it('MKT buy without a live price: margin uses the leg price, the order price is 0', () => {
+    const mkt = { ...leg, side: 'B' as const, priceType: 'MKT' as const, protection: 10 };
+    expect(toOrderLeg(mkt, s(), null, true)).toMatchObject({ prctyp: 'LMT', prc: 16.45 });
+    expect(toOrderLeg(mkt, s(), null, false).prc).toBe(0);
+  });
+
+  it('MKT sell → a plain market order (MKT, price 0, no protection); its margin is asked as a limit at the live price', () => {
+    const mkt = { ...leg, priceType: 'MKT' as const, protection: 10 };
+    const order = toOrderLeg(mkt, s(), 21.5, false);
+    expect(order).toMatchObject({ prctyp: 'MKT', prc: 0, trantype: 'S' });
+    expect(order.mktProtection).toBeUndefined();
+    const margin = toOrderLeg(mkt, s(), 21.5, true);
+    expect(margin).toMatchObject({ prctyp: 'LMT', prc: 21.5 });
+    expect(margin.mktProtection).toBeUndefined();
+    expect(toOrderLeg(mkt, s(), null, true).prc).toBe(14.95); // no live price yet: the leg's own price
   });
 });

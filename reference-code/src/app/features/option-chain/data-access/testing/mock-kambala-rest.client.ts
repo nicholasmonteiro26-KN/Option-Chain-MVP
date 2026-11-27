@@ -1,7 +1,7 @@
 import type { KambalaRestApi } from '../kambala/kambala-rest.client';
 import { KambalaError } from '../kambala/kambala.types';
 import type {
-  IndexListEntry, LinkedScripsResponse, OptionChainRow, OrderLeg, OrderStatusRow, ScripSearchResult,
+  ExchStatusRow, IndexListEntry, LinkedScripsResponse, OptionChainRow, OrderLeg, OrderStatusRow, ScripSearchResult,
 } from '../kambala/kambala.types';
 import { QUICK_UNDERLYINGS } from '../models';
 import type { MockMarket } from './mock-market';
@@ -21,12 +21,18 @@ export class MockKambalaRestClient implements KambalaRestApi {
     return Promise.resolve(this.market.linkedScrips(exch, token));
   }
 
+  /** The simulated market trades around the clock: every options segment is open. */
+  exchStatus(): Promise<ExchStatusRow[]> {
+    return Promise.resolve(['NFO', 'BFO', 'MCX'].map((exch) => ({ exch, exchstat: 'OPEN', exchtype: 'NORMAL' })));
+  }
+
   getOptionChain(exch: string, tsym: string, strprc: number, cnt: number): Promise<OptionChainRow[]> {
     return Promise.resolve(this.market.optionChain(exch, tsym, strprc, cnt));
   }
 
-  searchScrip(text: string): Promise<ScripSearchResult[]> {
-    return Promise.resolve(this.market.search(text));
+  searchScrip(text: string, exch?: string): Promise<ScripSearchResult[]> {
+    const rows = this.market.search(text);
+    return Promise.resolve(exch ? rows.filter((r) => r.exch === exch) : rows);
   }
 
   /**
@@ -58,7 +64,9 @@ export class MockKambalaRestClient implements KambalaRestApi {
     const qty = String(o.leg.qty);
     if (o.cancelled) return Promise.resolve({ norenordno, status: 'CANCELED', qty, fillshares: '0', cancelqty: qty });
     if (o.leg.prctyp === 'LMT' && o.checks < 2) return Promise.resolve({ norenordno, status: 'OPEN', qty, fillshares: '0' });
-    return Promise.resolve({ norenordno, status: 'COMPLETE', qty, fillshares: qty, avgprc: o.leg.prc.toFixed(2) });
+    // A plain market order (a market sell) is sent with price 0: no simulated fill price rather than a fake ₹0.00.
+    const avg = o.leg.prctyp === 'MKT' ? {} : { avgprc: o.leg.prc.toFixed(2) };
+    return Promise.resolve({ norenordno, status: 'COMPLETE', qty, fillshares: qty, ...avg });
   }
 
   cancelOrder(norenordno: string): Promise<void> {

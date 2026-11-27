@@ -8,7 +8,7 @@ const exp = (iso: string): Expiry => ({ iso, exd: iso, sampleTsym: 'X', foExch: 
 const EXPIRIES = [exp('2026-11-03'), exp('2026-11-10')];
 const STATS = {
   atmIv: 0.1234, cumOi: 12_345_678, maxPain: 24900, pcrOi: 1.1, pcrVol: 0.87654,
-  forward: 24987.65, forwardSource: 'PARITY_MID' as const,
+  forward: 24987.65, forwardSource: 'PARITY_LTP' as const,
 };
 
 describe('ExpiryStripComponent', () => {
@@ -97,7 +97,6 @@ describe('ExpiryStripComponent', () => {
   });
 
   it.each([
-    ['PARITY_MID', 'from call/put prices'],
     ['FUTURES', 'from futures'],
     ['PARITY_LTP', 'from last traded prices'],
     ['SPOT_CARRY', 'from spot'],

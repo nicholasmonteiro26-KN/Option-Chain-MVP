@@ -61,9 +61,14 @@ this file before changing anything; read `docs/developer-guide.md` for recipes a
   `feedCache` of merged ticks. Don't remove it.
 - **Market hours** live in one place: `isFoSessionOpen(nowMs, exch)` in `data-access/market-session.service.ts`
   (NFO/BFO 09:15–15:40 IST, MCX 09:00–23:30 or 23:55 in US summer). Don't show closing times in the UI.
+- **No reply is not "rejected".** A leg whose PlaceOrder got no answer (network error, timeout) is `unconfirmed`: the
+  order may exist, so it is never resent automatically (`isRetryable` / `isSendable`). Don't change that.
 - **"Placed" is not "filled".** `executeStrategy` only places; `OrderTracker` follows each order to a final state.
   Never auto-cancel or square off for the user.
-- **BSE (BFO) market orders** are not sent (they need `mkt_protection`, not agreed). Keep `BFO_MKT` guards.
+- **Market buys are protected limits; market sells are plain MKT.** As on the platform's order window (confirmed by
+  TradeSmart, 27 Nov 2026), a Market **buy** is sent as `prctyp LMT` at the live price + the leg's protection %
+  (rounded up to the tick) with `mkt_protection`, and a Market **sell** as `prctyp MKT`, price 0, no protection
+  (`hasProtection` / `protectedPrice` / `toOrderLeg`). A market buy without a live price is not sent.
 - **Windows line endings:** some files are CRLF. Scripted find-and-replace must handle `\r\n`; prefer the Edit tool.
 - **Lot sizes** come from each contract's `ls` (SENSEX changes from 20 to 25 for 2027 expiries); never hard-code them.
 
@@ -75,7 +80,17 @@ this file before changing anything; read `docs/developer-guide.md` for recipes a
 - Default tab columns: Volume · OI · OI Chg % · LTP Chg (%) · LTP (mirrored for puts). One row height (36 px) on every tab.
 - Search lists NSE (NFO) results before BSE (BFO).
 - Build your strategy: Limit is the default order type; legs are listed buys first; orders are sent buys first and
-  stop at the first rejection; failed legs are handled with **Cancel open orders** / **Retry failed legs**.
+  stop at the first rejection; failed legs are handled with **Cancel open orders** / **Retry failed legs**. Products are **Intraday** (I) and
+  **Overnight** (M); Overnight is the default. **Market** means market with protection: a protection % box per leg
+  (default 5, or the order window's saved `localStorage.marketProtection`; whole number 1–100), buys only
+  (a market sell shows "At market price"). Under a market buy's box: "Won't buy above ₹x" (live price + p%), and an
+  (i) note on price protection and the extra temporary margin for options buying.
 - Spot marker: a thin dashed line with a green price label between strikes (Dhan style), with hysteresis; no ATM box.
-- Pending ideas, not built: MCX (commodity) options in search; Volume Chg % (Kambala's feed has no previous-day
-  volume); Strategy Builder (sub-project 2).
+- MCX (commodity) options: found through search only (no quick buttons), listed after NSE and BSE as
+  "Commodity · MCX". Each expiry is priced off the future it settles on (`Expiry.underlyingKey`; the header shows
+  e.g. "DEC FUT"). MCX options expire at 23:30 IST. **MCX orders are on** (`MCX_ORDERS_ENABLED`, default true since
+  19 Nov 2026, for a live check; revert to false if anything is off). Quantity is sent in units (lots × `ls`), as the
+  platform order window does. MCX market orders follow the same rule as
+  NFO / BFO: buys protected, sells plain MKT.
+- Pending ideas, not built: Volume Chg % (Kambala's feed has no previous-day volume); Strategy Builder
+  (sub-project 2); "(In Lacs)" scaling for MCX OI (check against live MCX numbers).

@@ -1,9 +1,14 @@
 import { KambalaError, OrderLeg } from '../data-access/kambala/kambala.types';
 import { toOrderLeg } from './strategy-margin.service';
-import { BFO_MKT, isBfoMarket, isSendable, LegResult, Strategy } from './strategy.models';
+import { hasProtection, isSendable, LegResult, Strategy } from './strategy.models';
 
-const UNKNOWN_FAILURE = 'Could not place the order. Check the order book before retrying.';
-export { BFO_MKT };
+/**
+ * No reply from Kambala (network error, timeout): the order may have reached the exchange, so the leg is not offered
+ * for a resend (that could double the position). The trader checks the order book and ticks it back on if needed.
+ */
+export const UNCONFIRMED = 'No reply from the server, so this order may have gone through. Check the order book before placing it again.';
+/** A market buy is priced off the live price (its protection limit); without one it is not sent (a stale price could fill far away). */
+export const NO_LIVE_PRICE = 'No live price for this market order yet. Try again in a moment.';
 
 /**
  * Places the included legs one at a time: buys first, then sells, each group in listed order. Stops at the first
@@ -17,27 +22,33 @@ export async function executeStrategy(
   place: (o: OrderLeg) => Promise<string>,
   onProgress?: (r: ReadonlyMap<string, LegResult>) => void,
   cancelled: () => boolean = () => false,
+  /** MCX orders are allowed (off until Kambala confirms MCX quantity units): with any MCX leg, nothing is sent. */
+  mcxEnabled = false,
 ): Promise<Map<string, LegResult>> {
   // A leg already placed is never sent again (the store also takes it out of the strategy).
   const included = s.legs.filter(isSendable);
   const ordered = [...included.filter((l) => l.side === 'B'), ...included.filter((l) => l.side === 'S')];
   const results = new Map<string, LegResult>();
+  if (!mcxEnabled && ordered.some((l) => l.exch === 'MCX')) {
+    for (const leg of ordered) results.set(leg.id, { status: 'not-sent' });
+    onProgress?.(new Map(results));
+    return results;
+  }
   let halted = false;
 
   for (const leg of ordered) {
     if (halted || cancelled()) {
       results.set(leg.id, { status: 'not-sent' });
-    } else if (isBfoMarket(leg)) {
-      // BFO market orders need mkt_protection (not agreed yet): never sent as MKT.
+    } else if (hasProtection(leg) && !((live.get(leg.token) ?? 0) > 0)) {
       halted = true;
-      results.set(leg.id, { status: 'rejected', reason: BFO_MKT });
+      results.set(leg.id, { status: 'rejected', reason: NO_LIVE_PRICE });
     } else {
       try {
         const orderNo: unknown = await place(toOrderLeg(leg, s, live.get(leg.token) ?? null, false));
         results.set(leg.id, { status: 'placed', orderNo: typeof orderNo === 'string' ? orderNo : '' });
       } catch (e) {
         halted = true;
-        results.set(leg.id, { status: 'rejected', reason: e instanceof KambalaError ? e.message : UNKNOWN_FAILURE });
+        results.set(leg.id, e instanceof KambalaError ? { status: 'rejected', reason: e.message } : { status: 'unconfirmed', reason: UNCONFIRMED });
       }
     }
     onProgress?.(new Map(results));

@@ -30,6 +30,8 @@ export function toOrderState(row: { status?: string; qty?: string; fillshares?: 
 export type LegResult =
   | { status: 'placed'; orderNo: string; order?: OrderState }
   | { status: 'rejected'; reason: string }
+  /** No reply when placing (network error, timeout): the order may exist. Never resent automatically. */
+  | { status: 'unconfirmed'; reason: string }
   | { status: 'not-sent' };
 
 /** A contract as offered by the chain or a picker. */
@@ -51,14 +53,47 @@ export interface LegContract {
 }
 
 export const DEFAULT_TICK = 0.05;
+/** Market protection % when the client has not set one (the platform order window's default). */
+export const DEFAULT_PROTECTION = 5;
+/** Where the platform order window keeps the client's protection % (same origin as the chain). */
+export const PROTECTION_STORAGE_KEY = 'marketProtection';
 
-/** Why a market leg on BFO is never sent (BFO market orders need mkt_protection, not agreed yet). */
-export const BFO_MKT = 'Market orders are not available on BFO. Use a limit price.';
-
-/** A market order on BFO: the panel blocks Execute all and `executeStrategy` never sends it. */
-export function isBfoMarket(leg: Pick<StrategyLeg, 'exch' | 'priceType'>): boolean {
-  return leg.exch === 'BFO' && leg.priceType === 'MKT';
+/** A market protection %: a whole number from 1 to 100 (the order window's rule). */
+export function validProtection(n: number): boolean {
+  return Number.isInteger(n) && n >= 1 && n <= 100;
 }
+
+/** The order window's saved protection % (a stored string), else the default. */
+export function readProtection(raw: string | null): number {
+  if (raw === null || !/^\d+$/.test(raw.trim())) return DEFAULT_PROTECTION;
+  const n = Number(raw);
+  return validProtection(n) ? n : DEFAULT_PROTECTION;
+}
+
+/**
+ * A market BUY goes out with market price protection (MPP), as on TradeSmart's order window; a market SELL is a plain
+ * market order (no protection), as there too.
+ */
+export function hasProtection(leg: Pick<StrategyLeg, 'priceType' | 'side'>): boolean {
+  return leg.priceType === 'MKT' && leg.side === 'B';
+}
+
+/**
+ * The limit price a market leg is sent at (TradeSmart only takes market orders as limits with market protection):
+ * a buy at LTP × (1 + p%) rounded up to the tick, a sell at LTP × (1 − p%) rounded down, never below one tick.
+ * 0 when there is no price yet.
+ */
+export function protectedPrice(side: 'B' | 'S', ltp: number, pct: number, tick: number = DEFAULT_TICK): number {
+  if (!(ltp > 0)) return 0;
+  const t = tick > 0 ? tick : DEFAULT_TICK;
+  const steps = (ltp * (side === 'B' ? 1 + pct / 100 : 1 - pct / 100)) / t;
+  // The epsilon keeps an exact multiple (e.g. 2200.0000000001 ticks) from moving a whole tick.
+  const n = side === 'B' ? Math.ceil(steps - 1e-9) : Math.max(1, Math.floor(steps + 1e-9));
+  return Number((n * t).toFixed(6));
+}
+
+/** Why Execute all is off for MCX legs until Kambala confirms how MCX order quantity is sent (lots or units). */
+export const MCX_ORDERS_OFF = 'MCX orders are not available yet';
 
 /**
  * Retry failed legs may send this leg again: rejected or not sent, or placed and then rejected or cancelled with
@@ -66,7 +101,7 @@ export function isBfoMarket(leg: Pick<StrategyLeg, 'exch' | 'priceType'>): boole
  */
 export function isRetryable(leg: Pick<StrategyLeg, 'result'>): boolean {
   const r = leg.result;
-  if (!r) return false;
+  if (!r || r.status === 'unconfirmed') return false; // it may exist: resending could double the position
   if (r.status !== 'placed') return true;
   const o = r.order;
   return !!o && (o.phase === 'rejected' || (o.phase === 'cancelled' && o.filledQty === 0));
@@ -78,9 +113,9 @@ export function isOpenOrder(leg: Pick<StrategyLeg, 'result'>): boolean {
   return r?.status === 'placed' && !!r.orderNo && (!r.order || r.order.phase === 'open' || r.order.phase === 'partial');
 }
 
-/** Execute all may send this leg: included and not already placed (a placed leg is never sent again). */
+/** Execute all may send this leg: included and not already placed or unconfirmed (neither is ever sent again). */
 export function isSendable(leg: Pick<StrategyLeg, 'included' | 'result'>): boolean {
-  return leg.included && leg.result?.status !== 'placed';
+  return leg.included && leg.result?.status !== 'placed' && leg.result?.status !== 'unconfirmed';
 }
 
 /** `price` rounded to the nearest multiple of `tick` (Kambala rejects off-tick limit prices). */
@@ -108,6 +143,7 @@ export function resultText(r: LegResult): string {
       }
     }
     case 'rejected': return `Rejected: ${r.reason}`;
+    case 'unconfirmed': return `Not confirmed: ${r.reason}`;
     default: return 'Not sent';
   }
 }
@@ -136,6 +172,8 @@ export interface StrategyLeg extends Omit<LegContract, 'ltp' | 'bid' | 'ask'> {
   priceType: 'LMT' | 'MKT';
   price: number;
   included: boolean;
+  /** Market protection % of a market leg (a whole number 1–100). */
+  protection?: number;
   result?: LegResult;
 }
 
@@ -145,7 +183,7 @@ export interface Strategy {
   product: Product;
 }
 
-export type LegEdit = Partial<Pick<StrategyLeg, 'side' | 'lots' | 'priceType' | 'price' | 'included'>>;
+export type LegEdit = Partial<Pick<StrategyLeg, 'side' | 'lots' | 'priceType' | 'price' | 'included' | 'protection'>>;
 
 
 /** lots × lotMultiplier × lotSize */

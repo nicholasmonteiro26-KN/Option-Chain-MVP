@@ -26,7 +26,8 @@ export interface QuickQuote {
   prevClose: number | null;
 }
 
-export type LoadState = 'idle' | 'loading' | 'ready' | 'error';
+/** 'no-options': the underlying lists no option expiries (e.g. an MCX commodity without options). */
+export type LoadState = 'idle' | 'loading' | 'ready' | 'error' | 'no-options';
 
 function defaultQuote(ref: ContractRef, type: OptType, strike: number): LegQuote {
   return {
@@ -72,6 +73,17 @@ export class OptionChainStore {
   private readonly _quickPrices = signal<Readonly<Record<string, QuickQuote>>>({});
   /** Live price per quick-switch symbol, for the quick buttons. */
   readonly quickPrices: Signal<Readonly<Record<string, QuickQuote>>> = this._quickPrices.asReadonly();
+
+  private readonly _spotKey = signal<string | null>(null);
+  /**
+   * Feed key that drives `spot`: the underlying's (NSE|26000), or for an MCX commodity the future of the selected
+   * expiry (MCX|<token>). Set by the facade; null falls back to the underlying's key.
+   */
+  readonly spotKey: Signal<string | null> = this._spotKey.asReadonly();
+
+  setSpotKey(key: string | null): void {
+    this._spotKey.set(key);
+  }
 
   /** Keys whose ticks feed `legPrices` (strategy legs, which may be off the visible chain). */
   private legKeys: ReadonlySet<string> = new Set();
@@ -173,7 +185,7 @@ export class OptionChainStore {
   applyTicks(batch: ReadonlyMap<string, TickPartial>): void {
     const quotes = this._quotes();
     const u = this.underlying();
-    const spotKey = u ? underlyingKey(u) : null;
+    const spotKey = this._spotKey() ?? (u ? underlyingKey(u) : null);
     let quickChanged = false;
     const quickKeys = this.quickKeys();
     let dataChanged = false;
@@ -208,7 +220,8 @@ export class OptionChainStore {
    */
   primeSpotFromCache(): void {
     const u = this.underlying();
-    const cached = u ? this.quickCache.get(underlyingKey(u)) : undefined;
+    const key = this._spotKey() ?? (u ? underlyingKey(u) : null);
+    const cached = key ? this.quickCache.get(key) : undefined;
     if (cached) this.applySpot(cached);
   }
 

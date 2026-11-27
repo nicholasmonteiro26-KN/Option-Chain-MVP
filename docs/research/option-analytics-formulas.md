@@ -47,6 +47,8 @@ Reasons:
 4. **`r` hardly matters.** With F taken from the market, `r` only enters through the discount factor. Moving `r` from 6% to 10% at 5 DTE changes `D` by 0.06%, a negligible IV change. With spot + `r`, the same change shifts F by `S·Δr·T` ≈ 14 points on NIFTY, which visibly skews IVs.
 
 ### 1.3 Forward estimation algorithm (per expiry, every recalculation)
+> **Built (27 Nov 2026):** parity on last traded prices only; see the decision note in §2.5.
+
 Inputs: spot `S` (index LTP), `r`, `T`, chain quotes.
 
 1. Let `K0` be the listed strike nearest to the previous tick's F. On the first tick, use the strike nearest to `S`.
@@ -109,6 +111,8 @@ JS has no `Math.erf`. Implement a double-precision `Φ`, for example W. J. Cody'
 **Do not** use Abramowitz & Stegun 26.2.17 (error ≈ 7.5e-8). It is too coarse for deep-OTM IV and for the golden-vector tolerances in §15.
 
 ### 2.5 Which price to feed the solver (recommendation)
+> **Decision (27 Nov 2026), built:** IV and the forward use the **last traded price at all times**, not the mid, so IV does not shift when the market closes or on holidays. While the market is open a contract must have traded today (else no IV, `NO_PRICE`); while it is closed the last session's price is used. The forward is put-call parity on those prices (`PARITY_LTP`), then the future, then spot with carry; `PARITY_MID` is gone. A live check across the 23 Nov 2026 close showed mid vs LTP IVs within ~0.2 points near the money. The mid rule below is kept as the earlier recommendation, should liquidity problems show up on less-traded underlyings.
+
 For each contract, choose the price in this order:
 1. **Mid** = (bid + ask)/2, if the quote is valid:
    - `bid > 0`, `ask > 0`, `ask ≥ bid`, both quantities > 0, and

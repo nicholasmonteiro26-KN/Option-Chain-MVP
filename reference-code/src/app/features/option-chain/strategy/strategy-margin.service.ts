@@ -2,7 +2,7 @@ import { DestroyRef, Injectable, Signal, computed, effect, inject, signal, untra
 import { CHAIN_FEED_SCHEDULER } from '../data-access/chain-feed.facade';
 import { KambalaRestClient } from '../data-access/kambala/kambala-rest.client';
 import { OrderLeg } from '../data-access/kambala/kambala.types';
-import { Strategy, StrategyLeg, legQty } from './strategy.models';
+import { DEFAULT_PROTECTION, hasProtection, Strategy, StrategyLeg, legQty, protectedPrice } from './strategy.models';
 import { StrategyStore } from './strategy.store';
 
 export const MARGIN_DEBOUNCE_MS = 400;
@@ -14,20 +14,22 @@ export type MarginState =
   | { status: 'error' };
 
 /**
- * One leg as the Kambala API wants it. MKT legs carry the live price on GetBasketMargin
- * (the margin call needs a price) and 0 on PlaceOrder.
+ * One leg as the Kambala API wants it, sent the way TradeSmart's order window sends it:
+ * - a market BUY is a limit order at the live price + its protection % (rounded up to the tick) with `mkt_protection`.
+ *   Margin is worked out on that price (on the leg's own price when there is no live price yet); an order without a
+ *   live price gets 0, and `executeStrategy` never sends it;
+ * - a market SELL is a plain market order (`MKT`, price 0, no protection). Its margin is asked as a limit at the live
+ *   price (else the leg's own price).
  */
 export function toOrderLeg(leg: StrategyLeg, s: Strategy, livePrice: number | null, forMargin: boolean): OrderLeg {
-  const market = leg.priceType === 'MKT';
-  return {
-    exch: leg.exch,
-    tsym: leg.tsym,
-    qty: legQty(leg, s.lotMultiplier),
-    prc: market ? (forMargin ? (livePrice ?? leg.price) : 0) : leg.price,
-    prctyp: leg.priceType,
-    trantype: leg.side,
-    prd: s.product,
-  };
+  const base = { exch: leg.exch, tsym: leg.tsym, qty: legQty(leg, s.lotMultiplier), trantype: leg.side, prd: s.product };
+  if (leg.priceType !== 'MKT') return { ...base, prc: leg.price, prctyp: 'LMT' };
+  if (!hasProtection(leg)) {
+    return forMargin ? { ...base, prc: livePrice ?? leg.price, prctyp: 'LMT' } : { ...base, prc: 0, prctyp: 'MKT' };
+  }
+  const p = leg.protection ?? DEFAULT_PROTECTION;
+  const ref = livePrice ?? (forMargin ? leg.price : 0);
+  return { ...base, prc: protectedPrice(leg.side, ref, p, leg.tickSize), prctyp: 'LMT', mktProtection: p };
 }
 
 /** The strategy's margin and hedge benefit, re-requested (debounced) when the legs change. */
@@ -53,7 +55,7 @@ export class StrategyMarginService {
     const s = this.store.current();
     const legs = s.legs.filter((l) => l.included);
     if (legs.length === 0) return null;
-    const parts = legs.map((l) => `${l.token}|${l.side}|${l.lots}|${l.priceType}|${l.price}`);
+    const parts = legs.map((l) => `${l.token}|${l.side}|${l.lots}|${l.priceType}|${l.price}|${l.protection ?? ''}`);
     return `${parts.join(';')}#${s.lotMultiplier}#${s.product}`;
   });
 

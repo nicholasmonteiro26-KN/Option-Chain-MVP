@@ -302,7 +302,7 @@ Top-level (first leg):
 | `basketlists` | N | array | Additional legs |
 
 `basketlists[]` items: `exch*`, `tsym*`, `qty*`, `prc*`, `trgprc`, `prd*`, `trantype*`, `prctyp*`.
-Response (for reference): `stat, request_time, remarks, marginused, marginusedtrade`.
+Response (for reference): `stat, request_time, remarks, marginused, marginusedtrade`. **Seen live (19 Nov 2026):** also `marginusedprev`, the margin already used on the account. `marginused` is the plain sum of the legs (no hedge); `marginusedtrade` is the hedged margin after the trade (NIFTY 25600/25700 CE spread: 1,70,190 vs 35,488; equal for buys only). Both include `marginusedprev`, so the basket alone is `marginusedtrade − marginusedprev` (`getBasketMargin` returns that). MCX qty is read as units: 1 CRUDEOIL lot (qty 100) at 391.10 gave ~39,152.
 
 ---
 

@@ -31,10 +31,21 @@ export class InstrumentsService {
     for (const row of res.opt_exp ?? []) {
       const iso = parseExd(row.exd);
       if (!iso || byIso.has(iso)) continue;
-      if (isExpired(nowMs, expiryInstantMs(iso), DEFAULT_CONFIG.minTimeToExpirySec)) continue;
+      if (isExpired(nowMs, expiryInstantMs(iso, row.exch), DEFAULT_CONFIG.minTimeToExpirySec)) continue;
       byIso.set(iso, { iso, exd: row.exd, sampleTsym: row.tsym, foExch: row.exch });
     }
-    return [...byIso.values()].sort((a, b) => (a.iso < b.iso ? -1 : a.iso > b.iso ? 1 : 0));
+    const list = [...byIso.values()].sort((a, b) => (a.iso < b.iso ? -1 : a.iso > b.iso ? 1 : 0));
+    if (u.foExch !== 'MCX') return list;
+    // MCX options trade on futures: each expiry settles on the first future expiring on or after it (MCX options
+    // expire a few days before their future); an expiry past every listed future uses the last one.
+    const futs = (res.fut ?? [])
+      .flatMap((f) => { const iso = parseExd(f.exd); return iso ? [{ iso, key: `${f.exch}|${f.token}`, tsym: f.tsym }] : []; })
+      .sort((a, b) => (a.iso < b.iso ? -1 : a.iso > b.iso ? 1 : 0));
+    if (futs.length === 0) return list;
+    return list.map((e) => {
+      const f = futs.find((x) => x.iso >= e.iso) ?? futs[futs.length - 1]!;
+      return { ...e, underlyingKey: f.key, underlyingTsym: f.tsym };
+    });
   }
 
   /** Contracts from GetOptionChain around `spot`, paired CE/PE per strike, ascending. */

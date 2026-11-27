@@ -13,8 +13,8 @@ same columns, analytics and strategy pop-up as NIFTY, using only the Kambala API
 |---|---|
 | M1 | Search finds **all** MCX commodities with options. No MCX quick buttons. |
 | M2 | Each expiry's chain is priced off **the future that expiry settles on** (Dec options → Dec future). The header price, ATM line, IV and Greeks switch with the expiry. |
-| M3 | Build your strategy on MCX: legs can be built, priced, margined and saved to basket; **Execute all is off** ("MCX orders are not available yet") until Kambala confirms how MCX quantity is sent. One config switch turns it on. |
-| M4 | MCX market orders are off (they need `mkt_protection`), like BSE/BFO. |
+| M3 | Build your strategy on MCX: legs can be built, priced, margined and saved to basket; **Execute all is off** ("MCX orders are not available yet") until Kambala confirms how MCX quantity is sent. One config switch turns it on. **Changed 19 Nov 2026:** switched on for a live check (qty in units, lots × `ls`, as the platform order window sends it). |
+| M4 | ~~MCX market orders are off~~ Changed 18 Nov 2026: MCX market orders are protected limits with `mkt_protection`, like NFO / BFO. |
 | M5 | Market hours: MCX 09:00–23:30 IST, 23:55 during US daylight saving time (already in `isFoSessionOpen`). |
 
 ## 1. Search

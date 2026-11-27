@@ -57,13 +57,13 @@ describe('analyzeChain on the sample chain', () => {
     for (const t of tokens) {
       const l = leg(res, t);
       expect(l.ivStatus, t).toBe('OK');
-      expect(l.ivSource, t).toBe('MID');
+      expect(l.ivSource, t).toBe('LTP');
       expect(Math.abs((l.iv as number) - (SAMPLE_SIGMA[t] as number)), t).toBeLessThan(1e-6);
     }
   });
 
-  it('forward comes from mid parity and matches the generating forward', () => {
-    expect(res.forwardSource).toBe('PARITY_MID');
+  it('forward comes from last-traded-price parity and matches the generating forward', () => {
+    expect(res.forwardSource).toBe('PARITY_LTP');
     expect(Math.abs(res.forward - sampleForward())).toBeLessThan(1e-6);
     expect(res.T).toBe(yearsToExpiry(SAMPLE_NOW_MS, expiryInstantMs('2026-11-03')));
   });
@@ -180,6 +180,51 @@ describe('market closed (holiday / weekend)', () => {
     expect(row(res, 25000).avgIv).not.toBeNull();
     expect(row(res, 25000).gexOiCr).not.toBe(0);
     expect(badNumbers(res)).toEqual([]);
+  });
+});
+
+describe('IV from last traded prices at all times', () => {
+  it('the bid-ask quote does not move IV or the forward; the same result once the market closes', () => {
+    const input = sampleChain();
+    const base = analyzeChain(input);
+    // Shift every quote well away from the last trade: nothing changes.
+    const skewed: ChainInput = {
+      ...input,
+      strikes: input.strikes.map((s) => ({
+        ...s,
+        ce: s.ce && s.ce.bid !== null ? { ...s.ce, bid: s.ce.bid + 3, ask: (s.ce.ask ?? 0) + 3 } : s.ce,
+        pe: s.pe && s.pe.bid !== null ? { ...s.pe, bid: s.pe.bid + 3, ask: (s.pe.ask ?? 0) + 3 } : s.pe,
+      })),
+    };
+    const moved = analyzeChain(skewed);
+    expect(moved.forward).toBe(base.forward);
+    for (const t of ['CE25000', 'PE25000', 'CE25200']) expect(leg(moved, t).iv).toBe(leg(base, t).iv);
+    const closed = analyzeChain({ ...input, marketClosed: true });
+    expect(closed.forward).toBe(base.forward);
+    expect(closed.atmIv).toBe(base.atmIv);
+    for (const t of ['CE25000', 'PE25000', 'CE25200']) expect(leg(closed, t).iv).toBe(leg(base, t).iv);
+  });
+});
+
+describe('MCX chain: the future is the forward', () => {
+  it('with foExch MCX and a futures price, the forward is that price (FUTURES), even when parity is available', () => {
+    const input = sampleChain();
+    const fut = SAMPLE_SPOT * 1.004;
+    const res = analyzeChain({ ...input, foExch: 'MCX', futuresPrice: fut });
+    expect(res.forwardSource).toBe('FUTURES');
+    expect(res.forward).toBe(fut);
+    expect(analyzeChain({ ...input, futuresPrice: fut }).forwardSource).toBe('PARITY_LTP'); // NFO unchanged
+  });
+});
+
+describe('MCX chain', () => {
+  it('an MCX chain expires at 23:30 IST: at 16:00 on expiry day it is still live; an NFO one is expired', () => {
+    const input = sampleChain({ nowMs: Date.parse('2026-11-03T16:00:00+05:30') });
+    const nfo = analyzeChain(input);
+    expect(nfo.T).toBe(0);
+    const mcx = analyzeChain({ ...input, foExch: 'MCX' });
+    expect(mcx.T).toBeGreaterThan(0);
+    expect(Object.values(mcx.legs).some((l) => l.ivStatus === 'EXPIRED')).toBe(false);
   });
 });
 

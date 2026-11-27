@@ -12,9 +12,12 @@ export interface ChainInput {
   prevForward: number | null; prevIv: Record<string, number>; config: OptionChainConfig;
   /** The market is closed: IV and the forward may use last traded prices with no trade today (holidays, weekends). */
   marketClosed?: boolean;
+  /** The options exchange (MCX options expire at 23:30 IST, others at 15:30). */
+  foExch?: string;
 }
 export interface LegAnalytics {
-  token: string; iv: number | null; ivStatus: IvStatus; ivSource: 'MID' | 'LTP' | null; lowConfidence: boolean;
+  token: string; iv: number | null;
+  ivStatus: IvStatus; ivSource: 'LTP' | null; lowConfidence: boolean;
   delta: number | null; gamma: number | null; theta: number | null; vega: number | null; itmProb: number | null;
   oiChg: number; oiChgPct: number | null; sense: OiSense;
 }
@@ -29,7 +32,7 @@ export interface ChainAnalytics {
   legs: Record<string, LegAnalytics>; strikes: StrikeAnalytics[];
 }
 
-interface IvResult { iv: number | null; status: IvStatus; source: 'MID' | 'LTP' | null; lowConfidence: boolean }
+interface IvResult { iv: number | null; status: IvStatus; source: 'LTP' | null; lowConfidence: boolean }
 
 const EXPIRED_IV: IvResult = { iv: null, status: 'EXPIRED', source: null, lowConfidence: false };
 const NO_GREEKS = { delta: null, gamma: null, theta: null, vega: null, itmProb: null } as const;
@@ -55,10 +58,14 @@ export function analyzeChain(input: ChainInput): ChainAnalytics {
   const r = config.riskFreeRate;
   const sorted = [...input.strikes].sort((a, b) => a.strike - b.strike);
 
-  const expiryMs = expiryInstantMs(input.expiryIso);
+  const expiryMs = expiryInstantMs(input.expiryIso, input.foExch);
   const expired = isExpired(input.nowMs, expiryMs, config.minTimeToExpirySec);
   const T = expired ? 0 : yearsToExpiry(input.nowMs, expiryMs);
-  const { forward: F, source: forwardSource } = expired
+  // MCX options are on futures: the expiry's own future is the forward (spec: parity is checked against it).
+  const mcxFuture = input.foExch === 'MCX' && input.futuresPrice !== null && input.futuresPrice > 0 ? input.futuresPrice : null;
+  const { forward: F, source: forwardSource } = mcxFuture !== null
+    ? { forward: mcxFuture, source: 'FUTURES' as const }
+    : expired
     ? { forward: spot, source: 'SPOT_CARRY' as const }
     : estimateForward({
       spot, futuresPrice: input.futuresPrice, strikes: sorted, T, r,

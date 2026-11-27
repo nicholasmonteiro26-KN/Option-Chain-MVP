@@ -174,7 +174,7 @@ export class ChainFeedFacade {
   pruneExpired(nowMs: number): void {
     const s = this.store;
     const list = s.expiries();
-    const live = list.filter((e) => !isExpired(nowMs, expiryInstantMs(e.iso), this.config.minTimeToExpirySec));
+    const live = list.filter((e) => !isExpired(nowMs, expiryInstantMs(e.iso, e.foExch), this.config.minTimeToExpirySec));
     if (live.length === list.length) return;
     s.expiries.set(live);
     const sel = s.selectedExpiry();
@@ -191,6 +191,21 @@ export class ChainFeedFacade {
     const id = ++this.requestId;
     const u = s.underlying();
     const e = s.expiries().find((x) => x.iso === iso);
+    // MCX: the future the shown chain is priced off, to go back to if the new one can't be loaded.
+    const shownFuture = s.selectedExpiry()?.underlyingKey ?? null;
+    if (u && e?.underlyingKey && (e.underlyingKey !== this.subscribedUnderlying || s.spot() === null)) {
+      // MCX: this expiry settles on its own future. Move the spot to it and wait for its first price (also when a
+      // previous pick of it is still waiting: the spot is not known yet).
+      s.loadState.set('loading');
+      this.switchSpot(e.underlyingKey);
+      const ok = await this.waitForSpot();
+      if (id !== this.requestId) return; // a newer pick superseded this one
+      if (!ok) {
+        if (shownFuture) this.switchSpot(shownFuture); // header, spot line and analytics stay on the shown chain
+        s.loadState.set('error');
+        return;
+      }
+    }
     const spot = s.spot();
     if (!u || !e || spot === null) {
       s.loadState.set('error');
@@ -202,7 +217,10 @@ export class ChainFeedFacade {
     try {
       meta = await this.withRetry(() => this.instruments.loadChain(u, e, spot, this.config.chainCnt));
     } catch (err) {
-      if (id === this.requestId) this.fail(err);
+      if (id === this.requestId) {
+        if (shownFuture && shownFuture !== this.subscribedUnderlying) this.switchSpot(shownFuture);
+        this.fail(err);
+      }
       return;
     }
     if (id !== this.requestId) return; // a newer load superseded this one
@@ -245,6 +263,7 @@ export class ChainFeedFacade {
     this.subscribeQuick(); // again after a session expiry dropped them
     const key = underlyingKey(u);
     this.subscribedUnderlying = key;
+    s.setSpotKey(key);
     this.transport.subscribe([key]);
     s.primeSpotFromCache();
 
@@ -259,9 +278,11 @@ export class ChainFeedFacade {
     s.expiries.set(expiries);
     const target = expiries.find((e) => e.iso === expiryIso) ?? expiries[0];
     if (!target) {
-      s.loadState.set('error');
+      s.loadState.set(expiries.length === 0 ? 'no-options' : 'error');
       return null;
     }
+    // MCX: the spot is the target expiry's own future, not the commodity's nearest one.
+    if (target.underlyingKey) this.switchSpot(target.underlyingKey);
 
     const gotSpot = await this.waitForSpot();
     if (sid !== this.selectId) return null;
@@ -310,8 +331,21 @@ export class ChainFeedFacade {
     if (this.spotWaiter && this.store.spot() !== null) this.spotWaiter(true);
   }
 
+  /** Moves the spot subscription to `key` (an MCX future): unsubscribes the old one, clears spot, primes from cache. */
+  private switchSpot(key: string): void {
+    if (key === this.subscribedUnderlying) return;
+    if (this.subscribedUnderlying) this.transport.unsubscribe([this.subscribedUnderlying]);
+    this.subscribedUnderlying = key;
+    this.store.setSpotKey(key);
+    this.store.spot.set(null);
+    this.store.spotOhlc.set(null);
+    this.transport.subscribe([key]);
+    this.store.primeSpotFromCache();
+  }
+
   private waitForSpot(): Promise<boolean> {
     if (this.store.spot() !== null) return Promise.resolve(true);
+    this.spotWaiter?.(false); // a superseded wait (e.g. two quick expiry picks) ends now instead of hanging
     return new Promise<boolean>((resolve) => {
       const cancel = this.schedule(() => done(false), SPOT_TIMEOUT_MS);
       const done = (ok: boolean) => {

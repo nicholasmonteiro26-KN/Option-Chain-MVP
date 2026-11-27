@@ -1,7 +1,8 @@
 import { provideHttpClient } from '@angular/common/http';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EXCH_STATUS_SOURCE } from '../data-access/market-session.service';
 import { AuthSessionService } from '../data-access/auth-session.service';
 import { KAMBALA_REST_BASE, KambalaRestClient } from '../data-access/kambala/kambala-rest.client';
 import { NOREN_SESSION_CONFIG } from '../data-access/kambala/kambala.types';
@@ -9,7 +10,7 @@ import { QuickUnderlyingsService } from '../data-access/quick-underlyings.servic
 import { MockKambalaRestClient } from '../data-access/testing/mock-kambala-rest.client';
 import { environment } from '../../../../environments/environment';
 import {
-  isMockFeed, OPTION_CHAIN_ALLOW_MOCK_FEED, OPTION_CHAIN_DEV_MODE, OPTION_CHAIN_MOCK_MODE, OPTION_CHAIN_USER_ID,
+  isMockFeed, MCX_ORDERS_ENABLED, OPTION_CHAIN_ALLOW_MOCK_FEED, OPTION_CHAIN_DEV_MODE, OPTION_CHAIN_MOCK_MODE, OPTION_CHAIN_USER_ID,
   provideOptionChain,
 } from './option-chain.providers';
 
@@ -107,6 +108,16 @@ describe('option chain providers: live session wiring', () => {
     expect(TestBed.inject(NOREN_SESSION_CONFIG)()).toEqual(norenConfig());
   });
 
+  it('the market status comes from Kambala\'s ExchStatus (through the page\'s REST client)', async () => {
+    mockMode(true);
+    const rest = TestBed.inject(KambalaRestClient);
+    const rows = [{ exch: 'NFO', exchstat: 'CLOSED', exchtype: 'NORMAL' }];
+    const spy = vi.spyOn(rest, 'exchStatus').mockResolvedValue(rows);
+    const source = TestBed.inject(EXCH_STATUS_SOURCE)!;
+    expect(await source()).toEqual(rows);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
   it('live data: prefs are stored under the signed-in uid ("demo" without a session); mock mode stays "demo"', () => {
     const user = (session: { uid: string } | null, search = '') => {
       TestBed.resetTestingModule();
@@ -145,5 +156,10 @@ describe('option chain providers: live session wiring', () => {
     });
     expect(TestBed.inject(KAMBALA_REST_BASE)).toBe('');
     expect(TestBed.inject(NOREN_SESSION_CONFIG)()).toMatchObject({ uid: 'demo', susertoken: '' });
+  });
+
+  it("MCX orders are on by default (live check from 19 Nov 2026; provide false to turn them off)", () => {
+    TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection()] });
+    expect(TestBed.inject(MCX_ORDERS_ENABLED)).toBe(true);
   });
 });

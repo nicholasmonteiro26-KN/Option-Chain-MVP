@@ -1,10 +1,13 @@
 const IST_OFFSET_MS = 5.5 * 3600 * 1000;
 const DAY_MS = 86400 * 1000;
 
-/** Epoch ms of 15:30:00 IST (= 10:00:00 UTC) on the ISO date 'YYYY-MM-DD'. IST is fixed UTC+05:30. */
-export function expiryInstantMs(isoDate: string): number {
+/**
+ * Epoch ms of the expiry instant on the ISO date 'YYYY-MM-DD': 15:30:00 IST (= 10:00 UTC), or 23:30:00 IST
+ * (= 18:00 UTC) for MCX options, which expire at the end of the MCX session. IST is fixed UTC+05:30.
+ */
+export function expiryInstantMs(isoDate: string, foExch?: string): number {
   const [y, m, d] = isoDate.split('-').map(Number);
-  return Date.UTC(y as number, (m as number) - 1, d as number, 10, 0, 0);
+  return Date.UTC(y as number, (m as number) - 1, d as number, foExch === 'MCX' ? 18 : 10, 0, 0);
 }
 
 /** ACT/365 calendar time in years, floored at 0. */

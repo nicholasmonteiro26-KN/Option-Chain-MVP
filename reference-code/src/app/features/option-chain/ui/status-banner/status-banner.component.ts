@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 
-export type BannerKind = 'reconnecting' | 'closed' | 'error' | 'analytics-unavailable';
+export type BannerKind = 'reconnecting' | 'closed' | 'error' | 'analytics-unavailable' | 'no-options';
 
 @Component({
   selector: 'oc-status-banner',
@@ -45,6 +45,8 @@ export class StatusBannerComponent {
           tone: 'err', role: 'alert',
           text: `Could not load the option chain for ${this.sym()}. Check your connection and try again.`,
         };
+      case 'no-options':
+        return { tone: 'info', role: 'status', text: `No options listed for ${this.sym()}` };
       case 'analytics-unavailable':
         return { tone: 'info', role: 'status', text: 'Analytics unavailable. Prices are still live.' };
       default:

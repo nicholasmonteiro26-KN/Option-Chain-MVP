@@ -1,7 +1,7 @@
 import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import { OPTION_CHAIN_MOCK_MODE, OPTION_CHAIN_USER_ID } from '../feature-shell/option-chain.providers';
 import {
-  entryPrice, isBfoMarket, isRetryable, LegContract, LegEdit, LegResult, MAX_LEGS, OrderState, Product, roundToTick, Strategy, StrategyLeg,
+  entryPrice, PROTECTION_STORAGE_KEY, readProtection, validProtection, isOpenOrder, isRetryable, LegContract, LegEdit, LegResult, MAX_LEGS, OrderPhase, OrderState, Product, roundToTick, Strategy, StrategyLeg,
 } from './strategy.models';
 
 /** Best bid / ask / last price of a contract by feed key (for default limit prices). */
@@ -9,7 +9,8 @@ export type BookOf = (token: string) => { ltp: number | null; bid: number | null
 
 type ByUnderlying = Record<string, Strategy>;
 
-const emptyStrategy = (): Strategy => ({ legs: [], lotMultiplier: 1, product: 'I' });
+/** Overnight (NRML) by default: an intraday position would be squared off before the close. */
+const emptyStrategy = (): Strategy => ({ legs: [], lotMultiplier: 1, product: 'M' });
 const EMPTY: Strategy = emptyStrategy();
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -31,7 +32,39 @@ function parseLeg(raw: unknown): StrategyLeg | null {
     strike: l['strike'], type: l['type'], lotSize: l['lotSize'], side: l['side'],
     lots: posInt(l['lots']), priceType: l['priceType'], price: l['price'], included: l['included'],
     ...(isNum(l['tickSize']) && l['tickSize'] > 0 ? { tickSize: l['tickSize'] } : {}),
+    ...(isNum(l['protection']) && validProtection(l['protection']) ? { protection: l['protection'] } : {}),
+    ...withParsedResult(l['result']),
   };
+}
+
+const PHASES: readonly OrderPhase[] = ['open', 'partial', 'filled', 'rejected', 'cancelled'];
+
+/** A stored order state, or null when it is not one (then the leg keeps no result). */
+function parseOrder(raw: unknown): OrderState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  if (!PHASES.includes(o['phase'] as OrderPhase) || !isNum(o['qty']) || !isNum(o['filledQty'])) return null;
+  if (o['avgPrice'] !== null && !isNum(o['avgPrice'])) return null;
+  return {
+    phase: o['phase'] as OrderPhase, qty: o['qty'], filledQty: o['filledQty'], avgPrice: o['avgPrice'] as number | null,
+    ...(isStr(o['reason']) ? { reason: o['reason'] } : {}),
+  };
+}
+
+/**
+ * The stored result of the last run, kept across a reload so the row still says Placed / Filled / Rejected (and a
+ * placed leg is never mistaken for one that was never sent). Anything malformed is dropped.
+ */
+function withParsedResult(raw: unknown): { result?: LegResult } {
+  if (!raw || typeof raw !== 'object') return {};
+  const r = raw as Record<string, unknown>;
+  if (r['status'] === 'not-sent') return { result: { status: 'not-sent' } };
+  if (r['status'] === 'rejected') return isStr(r['reason']) ? { result: { status: 'rejected', reason: r['reason'] } } : {};
+  if (r['status'] === 'unconfirmed') return isStr(r['reason']) ? { result: { status: 'unconfirmed', reason: r['reason'] } } : {};
+  if (r['status'] !== 'placed' || !isStr(r['orderNo'])) return {};
+  if (r['order'] === undefined) return { result: { status: 'placed', orderNo: r['orderNo'] } };
+  const order = parseOrder(r['order']);
+  return order ? { result: { status: 'placed', orderNo: r['orderNo'], order } } : {};
 }
 
 function parseStored(raw: string | null): ByUnderlying {
@@ -50,7 +83,7 @@ function parseStored(raw: string | null): ByUnderlying {
       out[key] = {
         legs: (legs as StrategyLeg[]).slice(0, MAX_LEGS),
         lotMultiplier: posInt(s['lotMultiplier']),
-        product: s['product'] === 'M' ? 'M' : 'I',
+        product: s['product'] === 'I' ? 'I' : 'M',
       };
     }
     return out;
@@ -59,12 +92,9 @@ function parseStored(raw: string | null): ByUnderlying {
   }
 }
 
+/** Results are stored too (status, order no., order state, reason: no secrets), so a reload keeps them. */
 function toStored(by: ByUnderlying): string {
-  const stripped: ByUnderlying = {};
-  for (const [k, s] of Object.entries(by)) {
-    stripped[k] = { ...s, legs: s.legs.map(({ result: _result, ...leg }) => leg) };
-  }
-  return JSON.stringify({ byUnderlying: stripped });
+  return JSON.stringify({ byUnderlying: by });
 }
 
 /** The legs of the user's strategy per underlying; the single source of the chain's tick boxes. */
@@ -91,6 +121,13 @@ export class StrategyStore {
 
   setUnderlying(key: string): void {
     this.active.set(key);
+  }
+
+  /** Placed orders that can still fill, on every underlying: what to keep following after a reload. */
+  openOrders(): { key: string; legId: string; orderNo: string }[] {
+    return Object.entries(this.byUnderlying()).flatMap(([key, s]) =>
+      s.legs.flatMap((l) => (isOpenOrder(l) && l.result?.status === 'placed' ? [{ key, legId: l.id, orderNo: l.result.orderNo }] : [])),
+    );
   }
 
   toggle(c: LegContract): 'added' | 'removed' | 'full' {
@@ -122,10 +159,27 @@ export class StrategyStore {
 
   /** Lots become a positive integer and a limit price is rounded to the leg's tick size. */
   update(id: string, edit: LegEdit): void {
-    const patch = edit.lots === undefined ? edit : { ...edit, lots: posInt(edit.lots) };
-    this.mapLeg(id, (l) => ({
-      ...withoutResult(l), ...patch, ...(patch.price === undefined ? {} : { price: roundToTick(patch.price, l.tickSize) }),
+    const { protection, ...rest } = edit;
+    const patch = rest.lots === undefined ? rest : { ...rest, lots: posInt(rest.lots) };
+    // An invalid protection % is ignored (the panel shows the rule); a leg turning market gets the default one.
+    const prot = protection !== undefined && validProtection(protection) ? { protection } : {};
+    if (Object.keys(patch).length === 0 && Object.keys(prot).length === 0) return;
+    this.mapLeg(id, (l) => this.withProtection({
+      ...withoutResult(l), ...patch, ...prot, ...(patch.price === undefined ? {} : { price: roundToTick(patch.price, l.tickSize) }),
     }));
+  }
+
+  /** A market leg keeps its protection %, else gets the order window's saved one (else 5). */
+  private withProtection(l: StrategyLeg): StrategyLeg {
+    return l.priceType === 'MKT' && l.protection === undefined ? { ...l, protection: this.defaultProtection() } : l;
+  }
+
+  private defaultProtection(): number {
+    try {
+      return readProtection(localStorage.getItem(PROTECTION_STORAGE_KEY));
+    } catch {
+      return readProtection(null);
+    }
   }
 
   swap(id: string, c: LegContract): 'ok' | 'duplicate' {
@@ -156,21 +210,12 @@ export class StrategyStore {
     }));
   }
 
-  /**
-   * One order type for every leg ("All legs: Limit / Market"). Market skips BSE (BFO) legs, which stay limit orders
-   * (BFO market orders are not available). Returns how many legs were left as limit for that reason.
-   */
-  setPriceTypeAll(priceType: 'LMT' | 'MKT'): number {
-    let kept = 0;
+  /** One order type for every leg ("All legs: Limit / Market"); a leg turning market gets its protection %. */
+  setPriceTypeAll(priceType: 'LMT' | 'MKT'): void {
     this.mutate((s) => ({
       ...s,
-      legs: s.legs.map((l) => {
-        if (l.priceType === priceType) return l;
-        if (isBfoMarket({ exch: l.exch, priceType })) { kept++; return l; }
-        return { ...withoutResult(l), priceType };
-      }),
+      legs: s.legs.map((l) => (l.priceType === priceType ? l : this.withProtection({ ...withoutResult(l), priceType }))),
     }));
-    return kept;
   }
 
   /**
@@ -186,7 +231,8 @@ export class StrategyStore {
       const legs = s.legs.map((l) => {
         const result = results.get(l.id);
         if (!result) return l;
-        return result.status === 'placed' ? { ...l, result, included: false } : { ...l, result };
+        // Placed or unconfirmed (it may exist): taken out, so Execute all never sends it again.
+        return result.status === 'placed' || result.status === 'unconfirmed' ? { ...l, result, included: false } : { ...l, result };
       });
       return { ...by, [key]: { ...s, legs } };
     });

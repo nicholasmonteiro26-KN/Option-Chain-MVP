@@ -27,7 +27,7 @@ import { MockMarket } from '../data-access/testing/mock-market';
 import { toCsv } from '../export/csv-export';
 import { executeStrategy } from '../strategy/execute-strategy';
 import { StrategyMarginService } from '../strategy/strategy-margin.service';
-import { isOpenOrder, isSendable, LegContract, legQty, Product, StrategyLeg } from '../strategy/strategy.models';
+import { DEFAULT_PROTECTION, hasProtection, isOpenOrder, isSendable, LegContract, legQty, Product, StrategyLeg } from '../strategy/strategy.models';
 import { OrderTracker } from '../strategy/order-tracker.service';
 import { StrategyStore } from '../strategy/strategy.store';
 import {
@@ -43,7 +43,7 @@ import { Ohlc, QuickPrice, UnderlyingBarComponent } from '../ui/underlying-bar/u
 import { LegSwap, StrategyPanelComponent } from '../ui/strategy-panel/strategy-panel.component';
 import { StrikeCount, ViewToolbarComponent } from '../ui/view-toolbar/view-toolbar.component';
 import { buildViewModel, ChainViewModel } from '../view/chain-view-model';
-import { OPTION_CHAIN_MOCK_MODE, OPTION_CHAIN_USER_ID, provideOptionChain } from './option-chain.providers';
+import { MCX_ORDERS_ENABLED, OPTION_CHAIN_MOCK_MODE, OPTION_CHAIN_USER_ID, provideOptionChain } from './option-chain.providers';
 
 /** The Custom view before the user edits it (mockup default). */
 const DEFAULT_CUSTOM: CustomView = { mode: 'mirrored', columns: ['oi', 'oiChg', 'iv', 'delta', 'ltp'] };
@@ -81,10 +81,12 @@ export interface BasketLegPayload {
   side: 'B' | 'S';
   /** lots × lot multiplier × lot size */
   qty: number;
-  /** The limit price; 0 for a market order. */
+  /** The limit price; 0 for a market order (priced from the live price and `mktProtection` when it is placed). */
   price: number;
   priceType: 'LMT' | 'MKT';
   product: Product;
+  /** A market order's protection % (the platform sends it as a limit with market protection). */
+  mktProtection?: number;
 }
 
 /** Test hooks for the e2e suite (mock mode only). */
@@ -100,13 +102,51 @@ function chainKey(u: Underlying, expiryIso: string): string {
 
 /** A search row as an option underlying. INTEGRATION: filter to F&O underlyings once Kambala says how (Q8). */
 /** Search order of options exchanges: NFO first (most liquid), then BFO, then anything else. */
-export const FO_EXCH_RANK = (foExch: string): number => ({ NFO: 0, BFO: 1 } as Record<string, number>)[foExch] ?? 2;
+export const FO_EXCH_RANK = (foExch: string): number => ({ NFO: 0, BFO: 1, MCX: 2 } as Record<string, number>)[foExch] ?? 3;
+
+/** An MCX future's trading symbol without its date: "CRUDEOIL19DEC26" -> "CRUDEOIL". */
+const MCX_FUT = /^([A-Z0-9&_-]+?)\d{2}[A-Z]{3}\d{2}$/;
+
+/** Sortable 'YYMMDD' of an MCX future's tsym ("CRUDEOIL19DEC26" -> "261219"), '' if it has none. */
+function mcxFutDate(tsym: string): string {
+  const m = /(\d{2})([A-Z]{3})(\d{2})$/.exec(tsym);
+  const mm = m ? ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'].indexOf(m[2]!) : -1;
+  return m && mm >= 0 ? `${m[3]}${String(mm + 1).padStart(2, '0')}${m[1]}` : '';
+}
+
+/**
+ * Search rows as underlyings: one per index or stock, one per commodity (its nearest future, so the commodity's
+ * identity, and the strategy kept under it, does not depend on the order Kambala lists its futures in).
+ */
+export function toUnderlyings(rows: readonly ScripSearchResult[], quick: readonly Underlying[]): Underlying[] {
+  const out: Underlying[] = [];
+  const mcx = new Map<string, { u: Underlying; date: string; at: number }>();
+  for (const r of rows) {
+    const u = searchRowToUnderlying(r, quick);
+    if (!u) continue;
+    if (u.exch === 'MCX') {
+      const date = mcxFutDate(r.tsym);
+      const prev = mcx.get(u.sym);
+      if (!prev) { mcx.set(u.sym, { u, date, at: out.length }); out.push(u); }
+      else if (date && (!prev.date || date < prev.date)) { out[prev.at] = u; mcx.set(u.sym, { u, date, at: prev.at }); }
+    } else if (!out.some((x) => x.exch === u.exch && x.token === u.token)) {
+      out.push(u);
+    }
+  }
+  return out;
+}
 
 export function searchRowToUnderlying(
   r: ScripSearchResult, quickList: readonly Underlying[] = QUICK_UNDERLYINGS,
 ): Underlying | null {
   const quick = quickList.find((q) => q.exch === r.exch && q.token === r.token && !q.unavailable);
   if (quick) return quick;
+  if (r.exch === 'MCX') {
+    // A commodity, found through one of its futures (FUTCOM); option rows (OPTFUT) are skipped.
+    const m = MCX_FUT.exec(r.tsym);
+    if (!m || (r.instname !== undefined && r.instname !== 'FUTCOM')) return null;
+    return { sym: m[1]!, exch: 'MCX', foExch: 'MCX', token: r.token, name: r.name, isIndex: false };
+  }
   if (r.exch !== 'NSE' && r.exch !== 'BSE') return null;
   return {
     sym: r.tsym.replace(/-(EQ|BE|BZ)$/, ''), exch: r.exch, foExch: r.exch === 'NSE' ? 'NFO' : 'BFO',
@@ -145,6 +185,8 @@ export class OptionChainPageComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly transport = inject(FEED_TRANSPORT);
   private readonly tracker = inject(OrderTracker);
+  /** MCX orders may be sent (INTEGRATION: off until Kambala confirms MCX quantity units). */
+  protected readonly mcxOrders = inject(MCX_ORDERS_ENABLED);
   /** Cancel open orders is in progress. */
   protected readonly cancelling = signal(false);
   protected readonly session = inject(MarketSessionService);
@@ -222,7 +264,8 @@ export class OptionChainPageComponent {
   });
 
   protected readonly tableLoading = computed(
-    () => this.store.loadState() === 'loading' || (this.vm() === null && this.store.loadState() !== 'error'),
+    () => this.store.loadState() === 'loading'
+      || (this.vm() === null && this.store.loadState() !== 'error' && this.store.loadState() !== 'no-options'),
   );
 
   /** The table needs a view model even before the first chain arrives: same columns, no rows. */
@@ -276,7 +319,9 @@ export class OptionChainPageComponent {
    */
   protected readonly bannerKind = computed<BannerKind | null>(() => {
     const s = this.store;
-    if (s.loadState() === 'error' || s.sessionExpired()) return 'error';
+    if (s.sessionExpired()) return 'error';
+    if (s.loadState() === 'no-options') return 'no-options';
+    if (s.loadState() === 'error') return 'error';
     if (s.feedStatus() === 'reconnecting') return 'reconnecting';
     if (!this.session.isOpen()) return 'closed';
     if (this.bridge.analyticsUnavailable()) return 'analytics-unavailable';
@@ -286,7 +331,7 @@ export class OptionChainPageComponent {
   /** Errors and reconnecting need attention, so they keep the full-width banner above the chain. */
   protected readonly alertKind = computed<BannerKind | null>(() => {
     const k = this.bannerKind();
-    return k === 'error' || k === 'reconnecting' ? k : null;
+    return k === 'error' || k === 'reconnecting' || k === 'no-options' ? k : null;
   });
 
   /**
@@ -300,6 +345,12 @@ export class OptionChainPageComponent {
       default:
         return null;
     }
+  });
+
+  /** MCX: the future the shown price belongs to, e.g. "DEC FUT" (from CRUDEOIL19DEC26); null for NFO / BFO. */
+  protected readonly spotLabel = computed(() => {
+    const m = /\d{2}([A-Z]{3})\d{2}$/.exec(this.store.selectedExpiry()?.underlyingTsym ?? '');
+    return m ? `${m[1]} FUT` : null;
   });
 
   /** Strike options for a leg's expiry and type, from the selected underlying's cached chain of that expiry. */
@@ -320,6 +371,10 @@ export class OptionChainPageComponent {
     // ---- Build your strategy ----
     this.margin.setLivePrices(this.store.legPrices);
     this.margin.setActive(this.strategyOpen); // margin is asked only while the pop-up shows
+
+    // After a reload the last run's results come back with the strategy: keep following orders that were still open.
+    const open = this.strategy.openOrders();
+    for (const key of new Set(open.map((o) => o.key))) this.tracker.track(key, open.filter((o) => o.key === key));
 
     // A limit leg with no price yet (picked before any tick, e.g. moved to another expiry) takes the first live price.
     effect(() => {
@@ -456,7 +511,7 @@ export class OptionChainPageComponent {
    * search reports an expired session (flagged on the store, so the error banner and re-login take over).
    */
   private async resolveUnderlying(param: string | null): Promise<Underlying | null> {
-    const m = /^(NSE|BSE):([A-Za-z0-9&_-]+)$/i.exec(param?.trim() ?? '');
+    const m = /^(NSE|BSE|MCX):([A-Za-z0-9&_-]+)$/i.exec(param?.trim() ?? '');
     const nifty = this.nifty();
     if (!m) return nifty;
     const exch = m[1]!.toUpperCase();
@@ -464,8 +519,8 @@ export class OptionChainPageComponent {
     const quick = this.quick().find((q) => q.exch === exch && q.sym === sym);
     if (quick) return quick.unavailable ? nifty : quick;
     try {
-      const rows = await this.rest.searchScrip(sym);
-      return rows.map((r) => searchRowToUnderlying(r, this.quick())).find((x) => x?.exch === exch && x.sym === sym) ?? nifty;
+      const rows = await this.rest.searchScrip(sym, exch === 'MCX' ? 'MCX' : undefined);
+      return toUnderlyings(rows, this.quick()).find((x) => x.exch === exch && x.sym === sym) ?? nifty;
     } catch (err) {
       if (err instanceof SessionExpiredError) {
         this.facade.markSessionExpired();
@@ -506,21 +561,16 @@ export class OptionChainPageComponent {
     const q = text.trim();
     const seq = ++this.searchSeq;
     let rows: ScripSearchResult[] = [];
-    try {
-      rows = q ? await this.rest.searchScrip(q) : [];
-    } catch (err) {
-      if (err instanceof SessionExpiredError && !this.destroyed) this.facade.markSessionExpired();
-      rows = [];
+    if (q) {
+      // Indices and stocks, plus MCX commodities (an account without MCX just gets none of those).
+      const [main, mcx] = await Promise.allSettled([this.rest.searchScrip(q), this.rest.searchScrip(q, 'MCX')]);
+      for (const r of [main, mcx]) {
+        if (r.status === 'fulfilled') rows.push(...r.value);
+        else if (r.reason instanceof SessionExpiredError && !this.destroyed) this.facade.markSessionExpired();
+      }
     }
     if (seq !== this.searchSeq || this.destroyed) return;
-    const seen = new Set<string>();
-    const results: Underlying[] = [];
-    for (const r of rows) {
-      const u = searchRowToUnderlying(r, this.quick());
-      if (!u || seen.has(`${u.exch}|${u.token}`)) continue;
-      seen.add(`${u.exch}|${u.token}`);
-      results.push(u);
-    }
+    const results = toUnderlyings(rows, this.quick());
     // NSE (NFO options) before BSE (BFO): NFO has the volume and liquidity. Otherwise Kambala's order is kept.
     results.sort((a, b) => FO_EXCH_RANK(a.foExch) - FO_EXCH_RANK(b.foExch));
     this.searchResults.set(results);
@@ -637,7 +687,7 @@ export class OptionChainPageComponent {
     try {
       const results = await executeStrategy(
         s, this.store.legPrices(), (o) => this.rest.placeOrder(o), (r) => this.strategy.setResults(r, key),
-        () => this.destroyed || this.leaving,
+        () => this.destroyed || this.leaving, this.mcxOrders,
       );
       // "Placed" only means Kambala accepted the order: follow each one until it is filled, rejected or cancelled.
       const placed = [...results].flatMap(([legId, r]) => (r.status === 'placed' && r.orderNo ? [{ legId, orderNo: r.orderNo }] : []));
@@ -699,8 +749,7 @@ export class OptionChainPageComponent {
   /** "All legs: Limit / Market". BSE (BFO) legs stay limit orders on Market; the status line says so. */
   protected onPriceTypeAll(priceType: 'LMT' | 'MKT'): void {
     if (this.refusedWhilePlacing()) return;
-    const kept = this.strategy.setPriceTypeAll(priceType);
-    if (kept > 0) this.showStatus(`${kept === 1 ? '1 BSE leg stays' : `${kept} BSE legs stay`} at a limit price: market orders are not available on BFO.`);
+    this.strategy.setPriceTypeAll(priceType);
   }
 
   protected onSaveToBasket(): void {
@@ -830,6 +879,7 @@ export class OptionChainPageComponent {
     return s.legs.filter((l) => l.included).map((l) => ({
       exch: l.exch, token: splitFeedKey(l.token).rawToken, tsym: l.tsym, side: l.side, qty: legQty(l, s.lotMultiplier),
       price: l.priceType === 'MKT' ? 0 : l.price, priceType: l.priceType, product: s.product,
+      ...(hasProtection(l) ? { mktProtection: l.protection ?? DEFAULT_PROTECTION } : {}),
     }));
   }
 

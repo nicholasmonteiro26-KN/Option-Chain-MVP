@@ -6,7 +6,7 @@ import { NorenSocketService } from '../data-access/feed/noren-socket.service';
 import { TickBuffer } from '../data-access/feed/tick-buffer';
 import { FEED_TRANSPORT } from '../data-access/feed/transport';
 import { InstrumentsService } from '../data-access/instruments.service';
-import { isFoSessionOpen, MARKET_SESSION_RULE, MarketSessionService } from '../data-access/market-session.service';
+import { EXCH_STATUS_SOURCE, isFoSessionOpen, MARKET_SESSION_RULE, MarketSessionService } from '../data-access/market-session.service';
 import { KAMBALA_REST_BASE, KambalaRestApi, KambalaRestClient } from '../data-access/kambala/kambala-rest.client';
 import { NOREN_SESSION_CONFIG, NorenSessionConfig } from '../data-access/kambala/kambala.types';
 import { OptionChainStore } from '../data-access/option-chain.store';
@@ -52,6 +52,13 @@ export const OPTION_CHAIN_MOCK_MODE = new InjectionToken<boolean>('OPTION_CHAIN_
   factory: () => (inject(OPTION_CHAIN_DEV_MODE) || inject(OPTION_CHAIN_ALLOW_MOCK_FEED)) && isMockFeed(),
 });
 
+/**
+ * MCX orders from Build your strategy. On since 19 Nov 2026 for a live check: qty is sent in units (lots × ls), as
+ * the platform order window does. INTEGRATION: if a discrepancy shows up, provide `false` to turn MCX orders off
+ * (MCX legs can then be built, margined and saved to basket only).
+ */
+export const MCX_ORDERS_ENABLED = new InjectionToken<boolean>('MCX_ORDERS_ENABLED', { providedIn: 'root', factory: () => true });
+
 // INTEGRATION: provide the signed-in user's id from TradeSmart's auth service (prefs are stored per user).
 export const OPTION_CHAIN_USER_ID = new InjectionToken<string>('OPTION_CHAIN_USER_ID', {
   providedIn: 'root',
@@ -84,6 +91,14 @@ export function provideOptionChain(): Provider[] {
     OrderTracker,
     // The simulated market trades around the clock; the real one follows exchange hours.
     { provide: MARKET_SESSION_RULE, useFactory: () => (inject(OPTION_CHAIN_MOCK_MODE) ? () => true : isFoSessionOpen) },
+    // Kambala's live market status (ExchStatus) on top of the hours rule: it knows weekday exchange holidays.
+    {
+      provide: EXCH_STATUS_SOURCE,
+      useFactory: () => {
+        const rest = inject<KambalaRestApi>(KambalaRestClient);
+        return () => rest.exchStatus();
+      },
+    },
     { provide: TickBuffer, useFactory: () => new TickBuffer(inject(CHAIN_FEED_CLOCK)) },
     {
       provide: MockMarket,

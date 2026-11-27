@@ -34,7 +34,11 @@ input[type='checkbox'] { accent-color: var(--ts-blue); }
 .seg button { border-radius: 0; padding: 3px 8px; font-size: 11.5px; }
 .seg [aria-pressed='true'] { color: var(--ts-on-accent); background: var(--ts-blue); font-weight: 600; }
 .all-lbl { margin-left: 12px; font-size: 11.5px; }
-.atmkt { display: inline-block; width: 64px; font-weight: 600; color: var(--ts-blue); }
+// Market protection %: − [5] + "% protection" in the price cell of a market leg.
+.prot { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 11px; }
+.prot input { width: 34px; text-align: center; border: 0; background: transparent; color: inherit; font: inherit; -moz-appearance: textfield; }
+.prot input::-webkit-inner-spin-button, .prot input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.prot input.inv { color: var(--ts-red); }
 .side { display: inline-block; min-width: 34px; }
 .sd-b { color: var(--ts-blue); }
 .sd-s { color: var(--ts-red); }
@@ -42,7 +46,7 @@ input[type='checkbox'] { accent-color: var(--ts-blue); }
 .lm { color: var(--ts-blue); background: var(--ts-blue-soft); }
 .mk { color: var(--ts-warn); border: 1px solid var(--ts-warn); }
 [aria-pressed='true'] { color: var(--ts-blue); background: var(--ts-blue-soft); }
-.live, .res { display: block; font-size: 10.5px; }
+.res { display: block; font-size: 10.5px; }
 
 .sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 10px 14px; background: var(--ts-bg2); }
 .sum, .act { border-top: 1px solid var(--ts-line); }
@@ -65,4 +69,17 @@ ul { list-style: none; margin: 0; padding: 10px 14px; display: grid; gap: 6px; }
 .summary.ok { color: var(--ts-green); background: var(--ts-green-soft); }
 .summary.wait { color: var(--ts-fg); background: var(--ts-bg2); }
 .summary.warn, .summary.bad { color: var(--ts-red); background: var(--ts-red-soft); }
+.tbc { font-size: 11px; font-weight: 500; color: var(--ts-warn); }
 .order-note { margin: 0; padding: 6px 14px; font-size: 11.5px; border-top: 1px solid var(--ts-line); }
+
+/* (i) next to a market buy's protection box; its note (#tip) shows on hover and on keyboard focus. */
+.info-btn {
+  width: 16px; height: 16px; padding: 0; border-radius: 50%; border: 1px solid var(--ts-muted); background: transparent;
+  color: var(--ts-muted); font-family: inherit; font-size: 10px; font-weight: 700; font-style: italic; line-height: 14px; cursor: help;
+}
+.info-btn:hover, .info-btn:focus-visible { color: var(--ts-blue); border-color: var(--ts-blue); }
+.tip {
+  position: fixed; inset: auto; margin: 0; width: 260px; padding: 8px 10px; border: 1px solid var(--ts-line); border-radius: 6px;
+  background: var(--ts-bg); color: var(--ts-fg); box-shadow: 0 8px 24px -8px var(--ts-shadow); font-size: 12px; line-height: 1.45;
+}
+.mkt-sell { font-size: 11px; white-space: nowrap; }

@@ -13,6 +13,7 @@ import { CHAIN_FEED_CLOCK, CHAIN_FEED_SCHEDULER } from '../data-access/chain-fee
 import { MockFeedTransport } from '../data-access/feed/mock-feed.transport';
 import { TickBuffer } from '../data-access/feed/tick-buffer';
 import { FEED_TRANSPORT, FeedTransport } from '../data-access/feed/transport';
+import { ChainFeedFacade } from '../data-access/chain-feed.facade';
 import { KambalaError, SessionExpiredError } from '../data-access/kambala/kambala.types';
 import { isFoSessionOpen, MARKET_SESSION_RULE } from '../data-access/market-session.service';
 import { OptionChainStore } from '../data-access/option-chain.store';
@@ -281,6 +282,237 @@ describe('OptionChainPageComponent', () => {
     // Symbol and name are separate elements with a gap between them.
     expect(text(options[0]!.querySelector('.nm b'))).toBe('RELIANCE');
     expect(text(options[0]!.querySelector('.nm small'))).toBe('RELIANCE INDUSTRIES LTD');
+  });
+
+  describe('MCX in search', () => {
+    const search = async (ctx: Ctx, text: string): Promise<Element[]> => {
+      const input = q(ctx, '[data-testid="underlying-search"]') as HTMLInputElement;
+      input.value = text;
+      input.dispatchEvent(new Event('input'));
+      await new Promise((r) => setTimeout(r, 300)); // the bar's 250 ms debounce
+      await ctx.stable();
+      return [...ctx.el.querySelectorAll('[role="option"]')];
+    };
+
+    it('lists one result per commodity, labelled Commodity · MCX', async () => {
+      const ctx = await setup({});
+      const opts = await search(ctx, 'CRU');
+      const mcx = opts.filter((o) => text(o.querySelector('.kind')) === 'Commodity · MCX');
+      expect(mcx).toHaveLength(1);
+      expect(text(mcx[0]!.querySelector('.nm b'))).toBe('CRUDEOIL');
+      expect(text(mcx[0]!.querySelector('.nm small'))).toBe('Crude Oil');
+    });
+
+    it('orders NFO, then BFO, then MCX', async () => {
+      const ctx = await setup({});
+      vi.spyOn(ctx.get(KambalaRestClient), 'searchScrip').mockImplementation(async (_t: string, exch?: string) => (exch === 'MCX'
+        ? [{ exch: 'MCX', tsym: 'GOLD05DEC26', token: '9001', name: 'Gold', instname: 'FUTCOM' }]
+        : [
+          { exch: 'BSE', tsym: 'GOLDBEES', token: '590095', name: 'GOLD BEES' },
+          { exch: 'NSE', tsym: 'GOLDIAM-EQ', token: '1234', name: 'GOLDIAM INTL' },
+        ]));
+      const opts = await search(ctx, 'GOLD');
+      expect(opts.map((o) => text(o.querySelector('.kind')))).toEqual(['Stock · NFO', 'Stock · BFO', 'Commodity · MCX']);
+    });
+
+    it('an account without MCX (the MCX search fails) still gets NSE / BSE results', async () => {
+      const ctx = await setup({});
+      const rest = ctx.get(KambalaRestClient);
+      const real = rest.searchScrip.bind(rest);
+      vi.spyOn(rest, 'searchScrip').mockImplementation(async (t: string, exch?: string) => {
+        if (exch === 'MCX') throw new KambalaError('Invalid Exchange');
+        return real(t);
+      });
+      const opts = await search(ctx, 'SBI');
+      expect(opts.map((o) => text(o.querySelector('.nm b')))).toContain('SBIN');
+      expect(q(ctx, '[data-testid="status-banner"]')).toBeNull();
+    });
+
+    it('a commodity with no options says "No options listed for <SYM>", not the load-error banner', async () => {
+      const ctx = await setup({});
+      const rest = ctx.get(KambalaRestClient);
+      vi.spyOn(rest, 'searchScrip').mockImplementation(async (_t: string, exch?: string) => (exch === 'MCX'
+        ? [{ exch: 'MCX', tsym: 'CRUDEOILM19DEC26', token: '777', name: 'Crude Oil Mini', instname: 'FUTCOM' }]
+        : []));
+      vi.spyOn(rest, 'getLinkedScrips').mockResolvedValue({ stat: 'Ok', opt_exp: [] });
+      const input = q(ctx, '[data-testid="underlying-search"]') as HTMLInputElement;
+      input.value = 'CRUDEOILM';
+      input.dispatchEvent(new Event('input'));
+      await new Promise((r) => setTimeout(r, 300));
+      await ctx.stable();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await ctx.stable();
+      await ctx.advance(2000);
+      expect(ctx.store.underlying()?.sym).toBe('CRUDEOILM');
+      expect(text(q(ctx, '[data-testid="status-banner"]'))).toBe('No options listed for CRUDEOILM');
+      expect(text(q(ctx, '[data-testid="status-banner"]'))).not.toContain('Could not load');
+      expect(ctx.el.querySelectorAll('tr.skel')).toHaveLength(0); // not "still loading"
+    });
+
+    it('re-selecting a stock waits for its fresh price instead of showing an old cached one', async () => {
+      let holdRel = false;
+      const ctx = await setup({}, {
+        wrapTransport: (t) => {
+          const out = new Subject<object>();
+          t.messages.subscribe((m) => {
+            const r = m as { e?: string; tk?: string };
+            if (!(holdRel && r.e === 'NSE' && r.tk === '2885')) out.next(m);
+          });
+          return {
+            connect: () => t.connect(), close: () => t.close(), send: (m) => t.send(m),
+            subscribe: (k) => t.subscribe(k), unsubscribe: (k) => t.unsubscribe(k),
+            messages: out.asObservable(), status: t.status, limitReached: t.limitReached,
+          };
+        },
+      });
+      const facade = ctx.get(ChainFeedFacade);
+      const rel = { sym: 'RELIANCE', exch: 'NSE' as const, foExch: 'NFO' as const, token: '2885', name: 'Reliance Industries', isIndex: false };
+      await facade.select(rel);
+      await ctx.stable();
+      expect(ctx.store.spot()).not.toBeNull();
+      await facade.select(QUICK_UNDERLYINGS[0]!);
+      await ctx.stable();
+      holdRel = true; // the next ack is slow
+      void facade.select(rel);
+      await ctx.stable();
+      expect(ctx.store.spot()).toBeNull(); // no stale cached price stands in for it
+    });
+
+
+
+    it('a commodity is identified by its nearest future, whatever order search returns its futures in', async () => {
+      const ctx = await setup({});
+      vi.spyOn(ctx.get(KambalaRestClient), 'searchScrip').mockImplementation(async (_t: string, exch?: string) => (exch === 'MCX'
+        ? [
+          { exch: 'MCX', tsym: 'CRUDEOIL19JAN27', token: '502', name: 'Crude Oil', instname: 'FUTCOM' },
+          { exch: 'MCX', tsym: 'CRUDEOIL19DEC26', token: '501', name: 'Crude Oil', instname: 'FUTCOM' },
+        ]
+        : []));
+      const input = q(ctx, '[data-testid="underlying-search"]') as HTMLInputElement;
+      input.value = 'CRU';
+      input.dispatchEvent(new Event('input'));
+      await new Promise((r) => setTimeout(r, 300));
+      await ctx.stable();
+      const bar = ctx.fixture.debugElement.query(By.directive(UnderlyingBarComponent)).componentInstance as UnderlyingBarComponent;
+      expect(bar.searchResults().map((u) => u.token)).toEqual(['501']);
+    });
+
+    describe('the chain follows the selected expiry\'s future', () => {
+      // Demo CRUDEOIL: options 16 Dec / 16 Jan / 16 Feb on futures MCX|900090 / 900091 / 900092.
+      const DEC = 'MCX|900090', JAN = 'MCX|900091', FEB = 'MCX|900092';
+      const futPx = (ctx: Ctx, key: string): number => +ctx.get(MockMarket).seed(key)!['lp']!;
+      const label = (ctx: Ctx): string => text(q(ctx, '[data-testid="spot-label"]'));
+      const pick = async (ctx: Ctx, iso: string): Promise<void> => {
+        (q(ctx, `[data-testid="expiry-${iso}"]`) as HTMLButtonElement).click();
+        await ctx.stable();
+        await ctx.advance(1000);
+      };
+
+      it('opens on the nearest expiry\'s future: header DEC FUT, spot = that future, its key subscribed', async () => {
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
+        expect(ctx.store.selectedExpiry()?.iso).toBe('2026-12-16');
+        expect(ctx.transport.subscribedKeys()).toContain(DEC);
+        expect(ctx.store.spot()).toBeCloseTo(futPx(ctx, DEC), 0);
+        expect(label(ctx)).toBe('DEC FUT');
+        expect(text(q(ctx, 'oc-underlying-bar .exch'))).toBe('MCX');
+      });
+
+      it('switching expiry switches the future: January\'s key replaces December\'s, spot and label follow', async () => {
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
+        await pick(ctx, '2027-01-16');
+        expect(ctx.store.selectedExpiry()?.iso).toBe('2027-01-16');
+        expect(ctx.transport.subscribedKeys()).toContain(JAN);
+        expect(ctx.transport.subscribedKeys()).not.toContain(DEC);
+        expect(ctx.store.spot()).toBeCloseTo(futPx(ctx, JAN), 0);
+        expect(label(ctx)).toBe('JAN FUT');
+        // The strikes are centred on January's future.
+        const strikes = ctx.store.meta()!.strikes.map((s) => s.strike);
+        expect(Math.min(...strikes)).toBeLessThan(futPx(ctx, JAN));
+        expect(Math.max(...strikes)).toBeGreaterThan(futPx(ctx, JAN));
+      });
+
+      it('picking two expiries at once ends on the last one\'s future and chain', async () => {
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
+        (q(ctx, '[data-testid="expiry-2027-01-16"]') as HTMLButtonElement).click();
+        (q(ctx, '[data-testid="expiry-2027-02-16"]') as HTMLButtonElement).click();
+        await ctx.stable();
+        await ctx.advance(2000);
+        expect(ctx.store.selectedExpiry()?.iso).toBe('2027-02-16');
+        expect(ctx.store.meta()?.expiry.iso).toBe('2027-02-16');
+        expect(ctx.store.spot()).toBeCloseTo(futPx(ctx, FEB), 0);
+        expect(label(ctx)).toBe('FEB FUT');
+        expect(ctx.transport.subscribedKeys()).not.toContain(JAN);
+      });
+
+      /** A transport that holds every message for `key` (its ack and ticks) until `release()`, like a slow network. */
+      const holdKey = (key: string) => {
+        const ctl = { release: () => { /* set below */ } };
+        const wrap = (t: MockFeedTransport): FeedTransport => {
+          const out = new Subject<object>();
+          const held: object[] = [];
+          let holding = true;
+          t.messages.subscribe((m) => {
+            const r = m as { e?: string; tk?: string };
+            if (holding && `${r.e}|${r.tk}` === key) held.push(m);
+            else out.next(m);
+          });
+          ctl.release = () => { holding = false; for (const m of held.splice(0)) out.next(m); };
+          return {
+            connect: () => t.connect(), close: () => t.close(), send: (m) => t.send(m),
+            subscribe: (k) => t.subscribe(k), unsubscribe: (k) => t.unsubscribe(k),
+            messages: out.asObservable(), status: t.status, limitReached: t.limitReached,
+          };
+        };
+        return { ctl, wrap };
+      };
+
+      it('clicking the same MCX expiry twice before its future\'s first price still loads it (no error banner)', async () => {
+        const { ctl, wrap } = holdKey(JAN);
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' }, { wrapTransport: wrap });
+        const jan = q(ctx, '[data-testid="expiry-2027-01-16"]') as HTMLButtonElement;
+        jan.click();
+        await ctx.stable();
+        jan.click();
+        await ctx.stable();
+        ctl.release();
+        await ctx.stable();
+        await ctx.advance(1000);
+        expect(q(ctx, '[data-testid="status-banner"]')).toBeNull();
+        expect(ctx.store.selectedExpiry()?.iso).toBe('2027-01-16');
+        expect(label(ctx)).toBe('JAN FUT');
+        expect(ctx.store.spot()).toBeCloseTo(futPx(ctx, JAN), 0);
+      });
+
+      it('if the new future never prices, the spot goes back to the shown expiry\'s future (header, spot and chain agree)', async () => {
+        const { wrap } = holdKey(JAN);
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' }, { wrapTransport: wrap });
+        (q(ctx, '[data-testid="expiry-2027-01-16"]') as HTMLButtonElement).click();
+        await ctx.stable();
+        await ctx.advance(6000); // past the 5 s wait for a first price
+        expect(ctx.store.selectedExpiry()?.iso).toBe('2026-12-16');
+        expect(label(ctx)).toBe('DEC FUT');
+        expect(ctx.transport.subscribedKeys()).toContain(DEC);
+        expect(ctx.transport.subscribedKeys()).not.toContain(JAN);
+        expect(ctx.store.spot()).toBeCloseTo(futPx(ctx, DEC), 0);
+      });
+
+      it('the analysis uses the expiry\'s future as the forward (FUTURES), not parity or spot carry', async () => {
+        const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
+        await ctx.advance(1000);
+        expect(ctx.store.analytics()?.forwardSource).toBe('FUTURES');
+        expect(ctx.store.analytics()?.forward).toBeCloseTo(ctx.store.spot()!, 6);
+      });
+
+      it('NIFTY shows no futures label', async () => {
+        const ctx = await setup({});
+        expect(q(ctx, '[data-testid="spot-label"]')).toBeNull();
+      });
+    });
+
+    it('?underlying=MCX:CRUDEOIL opens CRUDEOIL', async () => {
+      const ctx = await setup({ underlying: 'MCX:CRUDEOIL' });
+      expect(ctx.store.underlying()).toMatchObject({ sym: 'CRUDEOIL', exch: 'MCX', foExch: 'MCX' });
+    });
   });
 
   it('quick switch to SENSEX selects it', async () => {
@@ -913,6 +1145,21 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     expect(text(panel(ctx))).not.toContain('Waiting for a price');
   });
 
+  it('after a reload, an order that was still open is followed again until it fills (results are kept)', async () => {
+    const leg = {
+      id: 'leg-1', token: 'NFO|43651', tsym: 'NIFTY25NOV26C22850', exch: 'NFO', expiryIso: '2026-11-10', strike: 22850,
+      type: 'CE', lotSize: 65, side: 'B', lots: 1, priceType: 'LMT', price: 10, included: false,
+      result: { status: 'placed', orderNo: 'X42', order: { phase: 'open', qty: 65, filledQty: 0, avgPrice: null } },
+    };
+    sessionStorage.setItem('ts.optionChain.strategy.v1:mock:u1',
+      JSON.stringify({ byUnderlying: { 'NSE|26000': { legs: [leg], lotMultiplier: 1, product: 'M' } } }));
+    const status = vi.spyOn(MockKambalaRestClient.prototype, 'orderStatus').mockImplementation(async (no) => (
+      { norenordno: no, status: 'COMPLETE', qty: '65', fillshares: '65', avgprc: '10.00' }));
+    const ctx = await setup({});
+    expect(status).toHaveBeenCalledWith('X42');
+    expect(ctx.get(StrategyStore).openOrders()).toEqual([]); // filled: nothing left to follow
+  });
+
   it('after a partial run (buy placed, sell rejected), Back → Execute all sends only the sell again', async () => {
     const ctx = await setup({});
     callBoxes(ctx)[3]!.click();
@@ -991,7 +1238,7 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     expect(document.activeElement).toBe(q(ctx, 'oc-chain-table .tbl-wrap'));
   });
 
-  it('a rejected leg shows its reason', async () => {
+  it('no reply when placing (timeout): the leg shows Not confirmed, and Retry is not offered for it', async () => {
     const ctx = await setup({});
     callBoxes(ctx)[3]!.click();
     await ctx.stable();
@@ -1001,12 +1248,11 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     await ctx.stable();
     button(ctx, 'Place 1 order').click();
     await ctx.stable();
-    expect(text(q(ctx, 'oc-strategy-panel .results li'))).toContain(
-      'Rejected B',
-    );
-    expect(text(q(ctx, 'oc-strategy-panel .results li'))).toContain(
-      'Could not place the order. Check the order book before retrying.',
-    );
+    expect(text(q(ctx, 'oc-strategy-panel .results li'))).toContain('Not confirmed B');
+    expect(text(q(ctx, 'oc-strategy-panel .results li'))).toContain('Check the order book');
+    // No reply: the order may exist, so it is never offered for a resend.
+    expect(button(ctx, 'Retry failed legs')).toBeFalsy();
+    expect(text(q(ctx, '[data-testid="run-summary"]'))).toContain('Check the order book');
   });
 
   it('Execute all is off while the market is closed', async () => {
@@ -1018,7 +1264,7 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     expect(text(panel(ctx))).toContain('Market closed');
   });
 
-  it('a held leg from another expiry keeps updating its live price after switching expiry', async () => {
+  it('a held leg from another expiry keeps updating its live price after switching expiry (its market limit follows it)', async () => {
     const ticks = new Subject<object>();
     const ctx = await setup({}, { wrapTransport: withInjectedTicks(ticks) });
     callBoxes(ctx)[3]!.click();
@@ -1031,13 +1277,17 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     expect(ctx.transport.subscribedKeys()).toContain(legToken);
 
     const [e, tk] = legToken.split('|');
+    const store = ctx.get(StrategyStore);
+    store.update(store.current().legs[0]!.id, { side: 'B', priceType: 'MKT', protection: 5 });
     ticks.next({ t: 'tf', e, tk, lp: '123.45' });
     await ctx.stable();
     await open(ctx);
-    expect(text(panelRows(ctx)[0])).toContain('Live 123.45');
+    button(ctx, 'Execute all').click();
+    await ctx.stable();
+    expect(text(panel(ctx))).toContain("MARKET · won't buy above ₹129.65 (5% protection)"); // 123.45 × 1.05, up to the tick
     ticks.next({ t: 'tf', e, tk, lp: '124.10' });
     await ctx.stable();
-    expect(text(panelRows(ctx)[0])).toContain('Live 124.10');
+    expect(text(panel(ctx))).toContain("MARKET · won't buy above ₹130.35 (5% protection)");
   });
 
   it('an 11th tick is refused with "A strategy holds up to 10 legs" and stays unticked', async () => {
@@ -1111,7 +1361,8 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     await ctx.stable();
     expect(text(q(ctx, '[data-testid="status-line"]'))).toBe('Saves 2 legs to your basket, as today.');
 
-    // The live hand-off payload (BasketService.add): raw token, quantity in units, price 0 for a market order.
+    // The live hand-off payload (BasketService.add): raw token, quantity in units, price 0 for a market order and the
+    // protection % for a market BUY only (a market sell is plain), Overnight by default.
     const store = ctx.get(StrategyStore);
     const [ce, pe] = store.current().legs;
     store.setLotMultiplier(2);
@@ -1119,8 +1370,12 @@ describe('OptionChainPageComponent: Build your strategy', () => {
     store.update(ce!.id, { included: false });
     const items = (ctx.fixture.componentInstance as unknown as { basketLegs(): BasketLegPayload[] }).basketLegs();
     expect(items).toEqual([{
-      exch: 'NFO', token: pe!.token.split('|')[1], tsym: pe!.tsym, side: 'S', qty: 2 * 65, price: 0, priceType: 'MKT', product: 'I',
+      exch: 'NFO', token: pe!.token.split('|')[1], tsym: pe!.tsym, side: 'S', qty: 2 * 65, price: 0, priceType: 'MKT', product: 'M',
     }]);
+    store.update(pe!.id, { side: 'B' });
+    expect((ctx.fixture.componentInstance as unknown as { basketLegs(): BasketLegPayload[] }).basketLegs()[0]).toMatchObject({
+      side: 'B', priceType: 'MKT', mktProtection: 5,
+    });
   });
 
   it('Add to Watchlist / Basket work on the legs (tsym from the leg)', async () => {

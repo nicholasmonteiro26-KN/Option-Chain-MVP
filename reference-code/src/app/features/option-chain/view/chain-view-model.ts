@@ -31,9 +31,7 @@ export interface BuildArgs {
   hysteresis: number;
 }
 
-function resolveColumns(
-  presetId: string, customColumns: string[],
-): { mode: 'mirrored' | 'strike'; columns: ColumnDef[] } {
+function resolveColumns(presetId: string, customColumns: string[]): { mode: 'mirrored' | 'strike'; columns: ColumnDef[] } {
   const preset = PRESETS.find((p) => p.id === presetId) ?? PRESETS[0]!;
   let ids = preset.columns;
   if (preset.id === 'custom') {

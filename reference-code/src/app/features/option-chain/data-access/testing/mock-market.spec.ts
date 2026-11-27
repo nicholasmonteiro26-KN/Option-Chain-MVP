@@ -137,7 +137,7 @@ describe('MockMarket', () => {
   it('search matches symbol or name, case-insensitively, as equity/index rows', () => {
     const m = market();
     expect(m.search('sbi').map((r) => r.tsym)).toContain('SBIN-EQ');
-    expect(m.search('nifty')[0]).toEqual({ exch: 'NSE', tsym: 'NIFTY', token: '26000', name: 'Nifty 50' });
+    expect(m.search('nifty')[0]).toEqual({ exch: 'NSE', tsym: 'NIFTY', token: '26000', name: 'Nifty 50', instname: 'INDEX' });
     expect(m.search('reliance')[0]).toMatchObject({ exch: 'NSE', token: '2885' });
     expect(m.search('zzz')).toEqual([]);
   });
@@ -192,5 +192,61 @@ describe('MockMarket rolling expiries (demo calendar)', () => {
 
   it('without the option the fixed sample dates stay (tests rely on them)', () => {
     expect(market().linkedScrips('NSE', '26000').opt_exp[0]!.exd).toBe('03-NOV-2026');
+  });
+});
+
+describe('MockMarket MCX commodities', () => {
+  const CRUDE_FUT0 = () => market().search('CRU').find((r) => r.instname === 'FUTCOM' && r.tsym === 'CRUDEOIL19DEC26')!;
+
+  it('search lists each CRUDEOIL future (FUTCOM) and its options (OPTFUT) on MCX', () => {
+    const rows = market().search('CRU');
+    const futs = rows.filter((r) => r.instname === 'FUTCOM');
+    expect(futs.map((r) => r.tsym)).toEqual(['CRUDEOIL19DEC26', 'CRUDEOIL19JAN27', 'CRUDEOIL19FEB27']);
+    expect(futs.every((r) => r.exch === 'MCX' && r.name === 'Crude Oil')).toBe(true);
+    expect(rows.some((r) => r.instname === 'OPTFUT')).toBe(true);
+    expect(market().search('NIFTY').find((r) => r.tsym === 'NIFTY')!.instname).toBe('INDEX');
+    expect(market().search('RELIANCE')[0]!.instname).toBe('EQ');
+  });
+
+  it('linked scrips list 3 futures and 3 option expiries, each option 3 days before its future', () => {
+    const res = market().linkedScrips('MCX', CRUDE_FUT0().token);
+    expect(res.fut!.map((f) => f.exd)).toEqual(['19-DEC-2026', '19-JAN-2027', '19-FEB-2027']);
+    expect(res.fut!.map((f) => f.tsym)).toEqual(['CRUDEOIL19DEC26', 'CRUDEOIL19JAN27', 'CRUDEOIL19FEB27']);
+    expect(res.opt_exp.map((e) => e.exd)).toEqual(['16-DEC-2026', '16-JAN-2027', '16-FEB-2027']);
+    expect(res.opt_exp.every((e) => e.exch === 'MCX')).toBe(true);
+    // Any of the commodity's futures finds the same lists.
+    expect(market().linkedScrips('MCX', res.fut![2]!.token).opt_exp).toHaveLength(3);
+  });
+
+  it('every future seeds and ticks; later months trade a little higher', () => {
+    const m = market();
+    const futs = m.linkedScrips('MCX', CRUDE_FUT0().token).fut!;
+    const px = futs.map((f) => +m.seed(`MCX|${f.token}`)!['lp']!);
+    expect(px[0]).toBeCloseTo(5410, 0);
+    expect(px[1]!).toBeGreaterThan(px[0]!);
+    expect(px[2]!).toBeGreaterThan(px[1]!);
+    const out = m.tick([`MCX|${futs[1]!.token}`], () => 0.9);
+    expect(out[0]).toMatchObject({ e: 'MCX', tk: futs[1]!.token });
+  });
+
+  it("an expiry's option chain is centred on that expiry's future, lot 100, on MCX", () => {
+    const m = market();
+    const linked = m.linkedScrips('MCX', CRUDE_FUT0().token);
+    const jan = linked.opt_exp[1]!;
+    const janFut = +m.seed(`MCX|${linked.fut![1]!.token}`)!['lp']!;
+    const rows = m.optionChain('MCX', jan.tsym, janFut, 100);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((r) => r.exch === 'MCX' && r.ls === '100' && r.tsym.startsWith('CRUDEOIL16JAN27'))).toBe(true);
+    const strikes = rows.map((r) => +r.strprc);
+    expect(Math.min(...strikes)).toBeLessThan(janFut);
+    expect(Math.max(...strikes)).toBeGreaterThan(janFut);
+    const atm = rows.find((r) => r.optt === 'CE' && Math.abs(+r.strprc - janFut) < 50)!;
+    expect(+m.seed(`MCX|${atm.token}`)!['lp']!).toBeGreaterThan(0);
+  });
+
+  it('NATURALGAS, GOLD and SILVER are listed too', () => {
+    for (const sym of ['NATURALGAS', 'GOLD', 'SILVER']) {
+      expect(market().search(sym).some((r) => r.instname === 'FUTCOM' && r.tsym.startsWith(sym))).toBe(true);
+    }
   });
 });

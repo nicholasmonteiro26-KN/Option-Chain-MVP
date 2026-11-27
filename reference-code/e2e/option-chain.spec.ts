@@ -86,6 +86,23 @@ test('searching SBI + Enter selects SBIN', async ({ page }) => {
   await expect(page).toHaveURL(/underlying=NSE:SBIN/, T);
 });
 
+test('MCX: search CRUDEOIL opens its chain on its future; the next expiry moves to the next future', async ({ page }) => {
+  await open(page);
+  const search = page.getByTestId('underlying-search');
+  await search.fill('CRU');
+  await expect(page.getByRole('option').filter({ hasText: 'Commodity · MCX' })).toBeVisible(T);
+  await search.press('Enter');
+  await expect(page).toHaveURL(/underlying=MCX:CRUDEOIL/, T);
+  await expect(rows(page)).toHaveCount(16, T);
+  const label = page.getByTestId('spot-label');
+  await expect(label).toHaveText(/^[A-Z]{3} FUT$/, T);
+  const first = await label.textContent();
+  // The demo calendar rolls from today, so take the second expiry button whatever its date.
+  await page.locator('[data-testid^="expiry-20"]').nth(1).click();
+  await expect(label).not.toHaveText(first!, T);
+  await expect(label).toHaveText(/^[A-Z]{3} FUT$/, T);
+});
+
 test('a dropped feed shows the reconnect banner, then clears', async ({ page }) => {
   await open(page);
   await expect(page.getByTestId('status-banner')).toHaveCount(0);
